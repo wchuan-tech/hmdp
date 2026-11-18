@@ -2,12 +2,12 @@ package com.hmdp.service.impl;
 
 import cn.hutool.core.bean.BeanUtil;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.hmdp.dto.Result;
 import com.hmdp.dto.UserDTO;
 import com.hmdp.entity.Follow;
 import com.hmdp.mapper.FollowMapper;
 import com.hmdp.service.IFollowService;
-import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.hmdp.service.IUserService;
 import com.hmdp.utils.UserHolder;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -19,13 +19,13 @@ import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static com.hmdp.utils.RedisConstants.FOLLOW_KEY;
+
 /**
+ * 关注服务实现。
  * <p>
- *  服务实现类
- * </p>
- *
- * @author 虎哥
- * @since 2021-12-22
+ * 关注关系双写：数据库 {@code tb_follow} 是权威数据，Redis 的 {@code follows:{userId}} 集合
+ * 用于「共同关注」求交集。取关时先删库、成功后再从集合移除。
  */
 @Service
 public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow> implements IFollowService {
@@ -35,30 +35,24 @@ public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow> impleme
 
     @Resource
     private IUserService userService;
+
     @Override
     public Result follow(Long followUserId, Boolean isFollow) {
-        // 1.获取登陆用户
         Long userId = UserHolder.getUser().getId();
-        String key = "follows:" + userId;
+        String key = FOLLOW_KEY + userId;
 
-        // 1.判断是否关注
-        if(isFollow){
-            // 2.关注 新增数据
+        if (Boolean.TRUE.equals(isFollow)) {
             Follow follow = new Follow();
             follow.setUserId(userId);
             follow.setFollowUserId(followUserId);
-            boolean isSuccess = save(follow);
-            if(isSuccess){
-                // 保存成功，添加互关 放入redis的set集合
+            if (save(follow)) {
                 stringRedisTemplate.opsForSet().add(key, followUserId.toString());
             }
-        }else{
-            // 3.取关 删除数据
-            boolean isSuccess = remove(new QueryWrapper<Follow>()
+        } else {
+            boolean removed = remove(new QueryWrapper<Follow>()
                     .eq("user_id", userId)
                     .eq("follow_user_id", followUserId));
-            if(!isSuccess) {
-                // 删除成功，删除互关
+            if (removed) {
                 stringRedisTemplate.opsForSet().remove(key, followUserId.toString());
             }
         }
@@ -67,31 +61,25 @@ public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow> impleme
 
     @Override
     public Result isFollow(Long followUserId) {
-        // 1.获取登陆用户
         Long userId = UserHolder.getUser().getId();
-
-        // 2.查询是否关注
-        Integer count = query().eq("user_id", userId).eq("follow_user_id", followUserId).count();
-
-        // 3.判断
+        Integer count = query()
+                .eq("user_id", userId)
+                .eq("follow_user_id", followUserId)
+                .count();
         return Result.ok(count > 0);
     }
 
     @Override
     public Result followCommons(Long id) {
-        // 1.获取当前用户
         Long userId = UserHolder.getUser().getId();
-        // 2.求交集
-        String key = "follows:" + userId;
-        String key2 = "follows:" + id;
-        Set<String> intersect = stringRedisTemplate.opsForSet().intersect(key, key2);
-        if(intersect == null){
-            // 无交集
+        // 两人的关注集合求交集，即为共同关注
+        Set<String> intersect = stringRedisTemplate.opsForSet()
+                .intersect(FOLLOW_KEY + userId, FOLLOW_KEY + id);
+        if (intersect == null || intersect.isEmpty()) {
             return Result.ok(Collections.emptyList());
         }
-        // 3.解析id集合
+
         List<Long> ids = intersect.stream().map(Long::valueOf).collect(Collectors.toList());
-        // 4.查询用户
         List<UserDTO> users = userService.listByIds(ids)
                 .stream()
                 .map(user -> BeanUtil.copyProperties(user, UserDTO.class))

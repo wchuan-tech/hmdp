@@ -7,12 +7,10 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import org.springframework.stereotype.Service;
 
 /**
+ * 秒杀优惠券（tb_seckill_voucher）服务实现。
  * <p>
- * 秒杀优惠券表，与优惠券是一对一关系 服务实现类
- * </p>
- *
- * @author 虎哥
- * @since 2022-01-04
+ * 与 {@code tb_voucher} 一对一，只维护库存和生效时间；真正的库存扣减由
+ * {@code VoucherOrderServiceImpl#createVoucherOrder} 在事务中完成。
  */
 @Service
 public class SeckillVoucherServiceImpl extends ServiceImpl<SeckillVoucherMapper, SeckillVoucher> implements ISeckillVoucherService {

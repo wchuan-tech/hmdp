@@ -11,6 +11,7 @@ local userId = ARGV[2]
 local orderId = ARGV[3]
 
 -- 2.数据key
+-- 注意：以下前缀与 Java 侧 com.hmdp.enums.SeckillKeyEnum 保持一致，修改需同步
 -- 2.1库存key
 local stockKey = 'seckill:stock:' .. voucherId
 -- 2.2订单key
@@ -24,7 +25,7 @@ if(not stock or tonumber(stock) <= 0) then
     return 1
 end
 
--- 3.3 判断用户是否下单
+-- 3.3 判断用户是否已经下单
 if(redis.call('sismember', orderKey, userId) == 1) then
     -- 3.4 存在说明重复下单
     return 2

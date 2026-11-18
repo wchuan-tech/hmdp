@@ -1,39 +1,29 @@
 package com.hmdp.config;
 
 import org.redisson.Redisson;
-
 import org.redisson.api.RedissonClient;
 import org.redisson.config.Config;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+/**
+ * Redisson 客户端配置。
+ * <p>
+ * Redisson 独立于 Spring Data Redis 维护自己的连接配置，这里的地址和密码
+ * 需要与 application.yaml 中的 {@code spring.redis.*} 保持一致。
+ */
 @Configuration
 public class RedisConfig {
+
+    private static final String REDIS_ADDRESS = "redis://192.168.88.128:6379";
+    private static final String REDIS_PASSWORD = "123321";
+
     @Bean
-    public RedissonClient redissonClient(){
-        // 配置类
+    public RedissonClient redissonClient() {
         Config config = new Config();
-        // 添加redis地址
-        config.useSingleServer().setAddress("redis://192.168.88.128:6379").setPassword("123321");
-        // 创建客户端
-        return Redisson.create( config);
+        config.useSingleServer()
+                .setAddress(REDIS_ADDRESS)
+                .setPassword(REDIS_PASSWORD);
+        return Redisson.create(config);
     }
-//    @Bean
-//    public RedissonClient redissonClient2(){
-//        // 配置类
-//        Config config = new Config();
-//        // 添加redis地址
-//        config.useSingleServer().setAddress("redis://192.168.88.128:6380");
-//        // 创建客户端
-//        return Redisson.create( config);
-//    }
-//    @Bean
-//    public RedissonClient redissonClient3(){
-//        // 配置类
-//        Config config = new Config();
-//        // 添加redis地址
-//        config.useSingleServer().setAddress("redis://192.168.88.128:63781");
-//        // 创建客户端
-//        return Redisson.create( config);
-//    }
 }

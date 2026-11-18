@@ -22,6 +22,14 @@ spring:
     default-property-inclusion: non_null # JSON处理时忽略非空字段
 mybatis-plus:
   type-aliases-package: com.hmdp.entity # 别名扫描包
+hmdp:
+  seckill:
+    consumer-threads: 4        # 消费线程数 = 消费者数量
+    batch-size: 10             # 一次最多拉多少条
+    poll-block-seconds: 1      # 阻塞读等待秒数，也是停机响应的最大延迟
+    retry-backoff-millis: 1000 # 拉取/恢复失败后的退避毫秒数
+    lock-wait-seconds: 3       # 抢下单锁的等待秒数
+    pending-scan-interval-ms: 60000 # Pending-List 巡检间隔（毫秒）
 logging:
   level:
     com.hmdp: debug

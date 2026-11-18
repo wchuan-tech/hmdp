@@ -93,7 +93,8 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
         Long userId = voucherOrder.getUserId();
 
         // 一人一单兜底：Lua 层已经拦过一次，这里防消息重投
-        int count = query()
+        // MyBatis-Plus 3.5 起 count() 返回 Long
+        Long count = query()
                 .eq("user_id", userId)
                 .eq("voucher_id", voucherOrder.getVoucherId())
                 .count();

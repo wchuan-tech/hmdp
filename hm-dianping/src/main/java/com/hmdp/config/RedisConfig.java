@@ -3,27 +3,44 @@ package com.hmdp.config;
 import org.redisson.Redisson;
 import org.redisson.api.RedissonClient;
 import org.redisson.config.Config;
+import org.redisson.config.SingleServerConfig;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 /**
  * Redisson 客户端配置。
  * <p>
- * Redisson 独立于 Spring Data Redis 维护自己的连接配置，这里的地址和密码
- * 需要与 application.yaml 中的 {@code spring.redis.*} 保持一致。
+ * Redisson 不走 Spring Data Redis 的自动配置，所以这里主动复用
+ * {@code spring.data.redis.*}，避免同一份连接信息在两个地方维护：
+ * 换 Redis 实例（虚拟机 / 本机 / Docker）只需要改 application.yaml。
+ * <p>
+ * Windows 版 Redis 默认没有密码，此时 {@code spring.data.redis.password} 留空即可。
  */
 @Configuration
 public class RedisConfig {
 
-    private static final String REDIS_ADDRESS = "redis://192.168.88.128:6379";
-    private static final String REDIS_PASSWORD = "123321";
+    @Value("${spring.data.redis.host:127.0.0.1}")
+    private String host;
 
-    @Bean
+    @Value("${spring.data.redis.port:6379}")
+    private int port;
+
+    @Value("${spring.data.redis.password:}")
+    private String password;
+
+    @Value("${spring.data.redis.database:0}")
+    private int database;
+
+    @Bean(destroyMethod = "shutdown")
     public RedissonClient redissonClient() {
         Config config = new Config();
-        config.useSingleServer()
-                .setAddress(REDIS_ADDRESS)
-                .setPassword(REDIS_PASSWORD);
+        SingleServerConfig single = config.useSingleServer()
+                .setAddress("redis://" + host + ":" + port)
+                .setDatabase(database);
+        if (password != null && !password.isBlank()) {
+            single.setPassword(password);
+        }
         return Redisson.create(config);
     }
 }

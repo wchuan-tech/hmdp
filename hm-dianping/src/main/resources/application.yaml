@@ -10,9 +10,10 @@ spring:
     password: root
   data:
     redis:
-      host: 192.168.88.128
+      # 本机 Windows 版 Redis（C:\develop\Redis），无密码，只监听 127.0.0.1
+      # 如需切回虚拟机：host 改成 192.168.88.128，并补一行 password: 123321
+      host: 127.0.0.1
       port: 6379
-      password: 123321
       lettuce:
         pool:
           max-active: 10

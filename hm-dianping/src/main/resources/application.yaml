@@ -25,6 +25,8 @@ spring:
 mybatis-plus:
   type-aliases-package: com.hmdp.entity
 hmdp:
+  # 图片上传目录，指向 nginx 的静态资源目录，上传后可直接通过 http://localhost:8080/imgs/ 访问
+  upload-dir: "C:/develop/Git/Reposity/hmdp/nginx-1.18.0/html/hmdp/imgs/"
   seckill:
     consumer-threads: 4
     batch-size: 10

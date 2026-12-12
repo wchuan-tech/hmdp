@@ -303,47 +303,58 @@ return SIMPLE;
 
 前端也可以强制：`POST /ai/chat {"mode":"agent"}`，方便演示和排查。
 
-**Agent 循环**（`AgentLoopFlow`）用 Spring AI 的原生 function calling：
+**Agent 循环**（`AgentLoopFlow` + `TracedToolCallingManager`）由 Spring AI 框架驱动：
 
 ```
-工具 schema 由 @Tool 注解生成，模型直接返回 tool_calls：
-  {"name":"shopDetail","arguments":"{\"shopId\":12}"}
-工具执行后结果回填，模型给出最终文本回答。
+用户问题 → 模型返回 assistant.tool_calls
+        → 框架执行工具，回填 role:"tool" 消息
+        → 递归再问模型（直到没有 tool_calls）
+        → 最终文本回答
 ```
 
-**为什么只用框架的 schema、却手工执行工具**：
+一次真实往返（`shopDetail`）：
 
-用 `ToolCallingChatOptions.internalToolExecutionEnabled(false)` 关掉框架内置执行，
-由 `AgentLoopFlow` 自己驱动循环。因为三条既有约束都依赖「每轮之间做判断」：
+```
+assistant: { content: "我查一下", tool_calls: [{ id:"call-1", name:"shopDetail", arguments:"{\"shopId\":2}" }] }
+tool:      { role: "tool", tool_call_id: "call-1", content: "麦当劳…｜评分 4.2｜人均 27 元" }
+assistant: { content: "麦当劳的营业时间是 09:00-22:00…" }
+```
 
-- `steps` 轨迹要展示每一步调用了什么、结果如何；
-- 总耗时预算、最大步数要在调用前拦截；
-- 相同工具 + 相同参数的重复调用要能跳过。
+我们只在两个位置挂钩（一个 `ToolCallingManager` 装饰器，用 `@Bean` 覆盖框架默认实现——
+`ToolCallingAutoConfiguration.toolCallingManager` 带 `@ConditionalOnMissingBean`，实测生效）：
 
-交给框架执行，这些中间过程就看不见了。
-
-**assistant 文本承载 thought**：模型常见的输出是「先说一句理由，再给 tool_calls」，
-这句文本会写进过程记录（`【模型说明】`），下一轮能看到自己刚才在想什么。
-它只进轨迹，**不进给用户看的回复**，也不单独占一条 step——前端按 `steps.length` 显示「（N 步）」。
-
-**新旧对比**：
-
-| 维度 | 旧：JSON 文本协议 | 新：原生 tool calling |
+| 钩子 | 位置 | 做什么 |
 |---|---|---|
-| 工具注册 | 手写 `describe()` 文案 + switch 分发 | `@Tool` 注解，框架生成 schema |
-| 模型输出 | 自己约定的 JSON，要截取和解析 | 结构化的 `tool_calls`，无需解析 |
-| 跑偏处理 | 格式纠正（最多重试 1 次） | 协议层不再有该问题；未知工具 / 空响应直接收尾 |
-| 可测试性 | mock 字符串 | mock `ChatResponse`，类型安全 |
-| 换模型 | 只要会按格式输出 JSON | 需要模型支持 `tools`（DeepSeek / OpenAI / 通义都支持） |
+| A | 每次工具执行后 | 写一条 `steps`（`第 N 次工具调用：name(args) → 结果首行`）、收集命中的 `Shop` |
+| B | 次数达到上限 | 回填「已达上限，不要再调用工具」并只放一轮；再要工具就抛 `TOOL_LIMIT` |
 
-**四道保险**（保留原有护栏）：
+### 从自造 JSON 协议换到框架 tool calling：换与不换的账
 
-| 保险 | 行为 |
+**旧方案当时为什么合理**：模型无关（只要会输出 JSON）、没配 Key 也能演示、纯字符串用 mock 就能测。
+
+**旧方案的真实成本**：手写括号配对、格式纠正（最多重试 1 次）、相同参数重复拦截、
+每轮把 trace 重新拼进 prompt——这些在 `AgentLoopFlow` 里约占 160 行纯补丁代码。
+
+**这次的实际改动量**：
+
+| 项 | 行数 |
 |---|---|
-| 最多调 4 次工具 | 超出后强制汇总，不再提供工具 |
-| 25 秒总预算 | 超时带着已有结果收尾 |
-| 重复调用拦截 | 相同工具 + 相同参数只执行一次，第二次记轨迹并跳过 |
-| 异常与空响应 | 工具抛异常 → 记为失败文本继续；模型返回空 → 用上一轮观察兜底 |
+| `AgentLoopFlow` 删除 | −177（文件从 263 行降到 133 行） |
+| `AiClient` / `AiProperties` 小改 | +40 |
+| 新增 `TracedToolCallingManager` | 165 |
+| 新增 `AgentTrace` | 110 |
+| 新增 `AiToolCallingConfig`（注册 bean） | 39 |
+
+**代码总量其实变多了**（−177 → +354）。换来的是：协议不再自己维护、轨迹与次数上限集中在一个扩展点、
+并行 tool_calls 交给框架处理。这是「把补丁从业务类挪到框架扩展点」的交易，不是纯粹的减法。
+
+**丢掉的**：模型必须支持 `tools`（DeepSeek / OpenAI / 通义都支持）；不再有「格式纠正」这类兜底
+——协议层已经不会出现「模型输出了一坨没法解析的文本」这种问题。
+
+**工具调用次数上限是软上限**：框架的模型实现会递归执行工具循环，我们只能在每次工具执行处拦截。
+到 `agentMaxSteps` 后先注入终止指令（只给一轮机会），若模型仍然要工具，抛 `TOOL_LIMIT`
+由上层降级成兜底文案——**不是第 4 次就硬停**。
+同理 `agentTimeoutMillis` 是软预算：只在模型调用前和工具执行前检查，无法硬中断进行中的请求。
 
 **工具集**（`AiToolBox`，全部只读，`@Tool` 注解）：
 
@@ -368,18 +379,18 @@ return SIMPLE;
 
 规划输出解析失败时返回 `null`，上层自动退回简单流程，不会让用户看到报错。
 
-**实测**（DeepSeek，真实 Key）：
+**实测**（DeepSeek，真实 Key；改造后重测）：
 
 | 输入 | 路由 | 耗时 | 轨迹 |
 |---|---|---:|---|
-| 你好 | SIMPLE | 0.6s | 无 |
-| 推荐临桂区评分高的店 | AGENT | 1.7s | 上下文已够，直接回答；5 家店链接 |
-| 这家店营业时间是几点 | AGENT | 0.5s | 直接回答 |
-| 最近最火的探店笔记有哪些 | AGENT | 1.9s | tool_calls 调 `hotBlogs` → 5 家店链接 |
-| 临桂一日游怎么安排？中午吃什么？ | PLAN_EXECUTE | 4.9s | 拆 3 步 → 逐个执行 → 汇总 |
-| 帮我对比一下两家店 | PLAN_EXECUTE | 3.8s | 命中规划词「对比」 |
+| 你好 | SIMPLE | — | 本轮未重测 |
+| 推荐临桂区评分高的店 | AGENT | — | 本轮未重测 |
+| 这家店营业时间是几点（带 shopId） | AGENT | 3.8s | 上下文已够，未调工具 |
+| 帮我查一下店铺 id 2 的营业时间和评分 | AGENT | 1.7s | `shopDetail` → 1 条链接 |
+| 最近最火的探店笔记有哪些 | AGENT | 2.4s | `hotBlogs` → 5 条链接 |
+| 临桂一日游怎么安排？中午吃什么？ | PLAN_EXECUTE | 4.9s | 未改动，沿用旧测量 |
+| 帮我对比一下两家店 | PLAN_EXECUTE | 3.8s | 未改动，沿用旧测量 |
 
-> PLAN 流程本阶段未改动，那两行沿用改造前的测量。
 
 ---
 ### 3.8 舱壁隔离：AI 慢调用不能拖垮全站
@@ -577,7 +588,10 @@ com.xiangli.modules.ai
 │   ├── LruChatMemoryRepository # 有容量上限的存储（access-order LRU）
 │   └── AiMemoryConfig          # 把存储声明成 bean，换 Redis 只改这里
 ├── agent/
-│   ├── AgentLoopFlow   # 单 Agent 循环（ReAct，JSON 协议）
+│   ├── AgentLoopFlow   # 单 Agent 编排：拼消息 → 带工具调一次模型 → 取最终文本
+│   ├── TracedToolCallingManager # 框架 ToolCallingManager 装饰器：轨迹 + 次数上限
+│   ├── AgentTrace      # 请求级轨迹（steps / 工具计数 / 店铺收集器）
+│   ├── AiToolCallingConfig # 注册上面的 manager（覆盖框架默认实现）
 │   ├── PlanExecuteFlow # 先规划、再执行、最后汇总
 │   ├── AiToolBox       # 只读工具：searchShop / shopDetail / hotBlogs
 │   ├── PlanJson        # 解析规划输出（只有 Plan 流程在用）

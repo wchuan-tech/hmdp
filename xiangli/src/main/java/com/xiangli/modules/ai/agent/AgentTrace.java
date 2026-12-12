@@ -1,0 +1,110 @@
+package com.xiangli.modules.ai.agent;
+
+import cn.hutool.core.util.StrUtil;
+import com.xiangli.modules.shop.entity.Shop;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 一次 Agent 对话的执行轨迹（请求级）。
+ * <p>
+ * 框架接管工具循环后，中间过程发生在 {@code ChatModel} 内部，业务层看不到每一轮，
+ * 所以轨迹由 {@link TracedToolCallingManager} 在每次工具执行时写入这里，
+ * 再由 {@link AgentLoopFlow} 取出来组装 {@code FlowResult}。
+ * <p>
+ * 这个对象随 {@code ToolContext} 传递，**每个请求一个**：
+ * 放在单例字段里会在并发下串数据，是必须避免的写法。
+ */
+public class AgentTrace {
+
+    /** 放进 ToolContext 的 key */
+    public static final String KEY = "agentTrace";
+
+    private static final int ONE_LINE_LIMIT = 80;
+
+    /** 工具调用次数上限（软上限，见 TracedToolCallingManager 的终止指令） */
+    private final int maxToolCalls;
+
+    /** 软预算截止时间 */
+    private final long deadline;
+
+    private final List<String> steps = new ArrayList<>();
+
+    /** 命中的店铺；工具通过 ToolContext 往里塞，用于生成可点击链接 */
+    private final List<Shop> shops = new ArrayList<>();
+
+    private int toolCalls;
+
+    /** 已注入终止指令的轮数，最多 1 轮 */
+    private int terminalRounds;
+
+    private String lastObservation;
+
+    public AgentTrace(int maxToolCalls, long deadline) {
+        this.maxToolCalls = Math.max(1, maxToolCalls);
+        this.deadline = deadline;
+    }
+
+    /** 记录一次工具执行；文案沿用改造前的「第 N 次工具调用：…」风格 */
+    public synchronized void record(String name, String args, String observation) {
+        toolCalls++;
+        lastObservation = observation;
+        steps.add("第 " + toolCalls + " 次工具调用：" + name + describeArgs(args) + " → " + oneLine(observation));
+    }
+
+    /** 最终回答那一步，让 steps 的语义仍然是「用户可感知的步数」 */
+    public synchronized void addFinalStep() {
+        steps.add("模型给出最终回答");
+    }
+
+    public synchronized boolean overLimit() {
+        return toolCalls >= maxToolCalls;
+    }
+
+    public synchronized boolean expired() {
+        return System.currentTimeMillis() > deadline;
+    }
+
+    public synchronized int terminalRounds() {
+        return terminalRounds;
+    }
+
+    public synchronized void enterTerminalRound() {
+        terminalRounds++;
+    }
+
+    public synchronized List<String> steps() {
+        return new ArrayList<>(steps);
+    }
+
+    /** 直接返回内部列表：工具会往里 add，这里不拷贝 */
+    public List<Shop> shops() {
+        return shops;
+    }
+
+    /** 最后一轮工具结果的首行，模型答空时用它兜底 */
+    public synchronized String lastObservationLine() {
+        if (StrUtil.isBlank(lastObservation)) {
+            return null;
+        }
+        for (String line : lastObservation.split("\\R")) {
+            if (StrUtil.isNotBlank(line)) {
+                return oneLine(line.trim());
+            }
+        }
+        return null;
+    }
+
+    private static String describeArgs(String args) {
+        return StrUtil.isBlank(args) || "{}".equals(args.trim()) ? "" : "(" + oneLine(args) + ")";
+    }
+
+    private static String oneLine(String text) {
+        if (text == null) {
+            return "";
+        }
+        String flat = text.replaceAll("\\s+", " ").trim();
+        return flat.length() > ONE_LINE_LIMIT ? flat.substring(0, ONE_LINE_LIMIT) + "…" : flat;
+    }
+}

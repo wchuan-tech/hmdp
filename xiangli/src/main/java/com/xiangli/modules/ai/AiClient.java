@@ -74,17 +74,18 @@ public class AiClient {
     }
 
     /**
-     * 带工具的多轮对话，返回原始 {@link ChatResponse}。
+     * 带工具的多轮对话，返回最终的 {@link ChatResponse}。
      * <p>
-     * 关闭框架内置的工具执行（{@code internalToolExecutionEnabled(false)}），
-     * 由 {@code AgentLoopFlow} 自己驱动循环——因为 steps 轨迹、耗时预算、
-     * 重复调用拦截、工具结果裁剪都依赖手工控制；交给框架执行就看不到中间过程了。
+     * 工具执行交给框架（{@code internalToolExecutionEnabled(true)}）：
+     * 模型返回 tool_calls 后由 {@code ChatModel} 自己执行、回填、再问，直到给出最终文本。
+     * 我们只在 {@code TracedToolCallingManager} 里挂钩记录轨迹与限制次数，
+     * 不在业务层再写一遍循环。
      * <p>
      * 不把 ChatClient 暴露给业务层：模型调用的超时、异常包装统一在这一层处理。
      *
      * @param messages       完整消息（含 system）
      * @param toolCallbacks  可调用的工具
-     * @param toolContext    传给工具侧的信箱（例如店铺收集器）
+     * @param toolContext    传给工具侧的信箱（店铺收集器、执行轨迹）
      */
     public ChatResponse chatWithTools(List<Map<String, String>> messages,
                                       List<ToolCallback> toolCallbacks,
@@ -94,7 +95,7 @@ public class AiClient {
         List<Message> promptMessages = messages.stream().map(this::toMessage).toList();
         ToolCallingChatOptions options = ToolCallingChatOptions.builder()
                 .toolCallbacks(toolCallbacks == null ? List.of() : toolCallbacks)
-                .internalToolExecutionEnabled(false)
+                .internalToolExecutionEnabled(true)
                 .toolContext(toolContext == null ? Map.of() : toolContext)
                 .build();
         try {

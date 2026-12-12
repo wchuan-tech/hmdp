@@ -22,3 +22,8 @@ logging:
     root: warn
     com.xiangli: warn
     org.springframework: warn
+
+# 测试环境关掉 AI 真实调用，保证 /ai/chat 走演示兜底
+xiangli:
+  ai:
+    enabled: false

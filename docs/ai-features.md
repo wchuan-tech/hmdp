@@ -398,6 +398,49 @@ xiangli:
 而现在最多只占 2 个（生产是 16 个）。
 
 ---
+### 3.9 服务端会话记忆（ChatMemory）
+
+**现状的两条路**：
+
+| 模式 | 历史从哪来 | 适用 |
+|---|---|---|
+| 前端回放（默认） | 前端每次把最近 10 条消息一起发上来，后端 `sanitize` 后使用 | 无状态、任意实例都能服务 |
+| 服务端记忆 | 前端只传 `conversationId` + 最新一句话，历史由服务端持有 | 需要跨刷新/跨设备保持上下文 |
+
+**开关与配置**（默认关闭，关闭时行为与改造前完全一致）：
+
+```yaml
+xiangli:
+  ai:
+    memory:
+      enabled: false        # 总开关
+      max-messages: 20      # 单个会话保留多少条（user + assistant）
+      max-conversations: 1000  # 最多同时保留多少个会话，LRU 淘汰
+```
+
+**接口变化**：`POST /ai/chat` 增加可选字段 `conversationId`（≤64，`[A-Za-z0-9_-]`）；
+`DELETE /ai/chat/{conversationId}` 清空记忆（需登录，未登录返回 401）。
+
+**三个实现约定**：
+
+1. **只写一问一答**：Agent 循环的中间轮次、工具 observation、格式纠正文本都不落库；
+2. **只写成功**：`fallback=true`、舱壁拒绝、无 Key、异常四条路径都不写，
+   否则下一轮模型会把「我这会儿有点忙」当成自己说过的话；
+3. **有界**：`MessageWindowChatMemory` 截断窗口，仓库层 `LruChatMemoryRepository`
+   用 access-order 的 `LinkedHashMap` 做容量上限，超过 `max-conversations` 淘汰最久未使用的会话。
+   Spring AI 自带的 `InMemoryChatMemoryRepository` 是无界 Map，线上被刷 id 就是内存泄漏，所以没用它。
+
+**多实例会分裂**：记忆是进程内 Map，两台实例各记各的，同一个 conversationId 打到不同实例会「失忆」。
+这是当前实现的已知边界；要解决就把存储换成 Redis——
+
+```java
+// 只需新增一个实现并声明为 bean，AiChatMemory 与业务代码一行都不用改
+public class RedisChatMemoryRepository implements ChatMemoryRepository { ... }
+```
+
+**前端**：首次发消息时生成 `crypto.randomUUID()`，点「新对话」重新生成。
+
+---
 ## 4. 代码结构
 
 ```
@@ -410,6 +453,10 @@ com.xiangli.modules.ai
 ├── router/
 │   ├── AiRoute         # SIMPLE / AGENT / PLAN_EXECUTE
 │   └── AiIntentRouter  # 规则判定 + 前端 mode 覆盖
+├── memory/
+│   ├── AiChatMemory            # 会话记忆门面：只存一问一答、清洗、窗口截断
+│   ├── LruChatMemoryRepository # 有容量上限的存储（access-order LRU）
+│   └── AiMemoryConfig          # 把存储声明成 bean，换 Redis 只改这里
 ├── agent/
 │   ├── AgentLoopFlow   # 单 Agent 循环（ReAct，JSON 协议）
 │   ├── PlanExecuteFlow # 先规划、再执行、最后汇总

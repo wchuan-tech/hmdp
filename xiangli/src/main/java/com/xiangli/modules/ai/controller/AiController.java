@@ -6,11 +6,13 @@ import com.xiangli.modules.shop.entity.Shop;
 import com.xiangli.modules.ai.AiProperties;
 import com.xiangli.modules.ai.dto.BlogDraftRequest;
 import com.xiangli.modules.ai.dto.ChatRequest;
+import com.xiangli.common.context.UserHolder;
 import com.xiangli.common.result.Result;
 import com.xiangli.modules.ai.service.IAiService;
 import org.springframework.web.bind.annotation.*;
 
 import jakarta.annotation.Resource;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -46,10 +48,29 @@ public class AiController {
      */
     @PostMapping("/chat")
     public Result chat(@Valid @RequestBody(required = false) ChatRequest request) {
-        ChatRequest req = request == null ? new ChatRequest(List.of(), null, null) : request;
-        return Result.ok(aiService.chat(req.messages(), req.shopId(), req.mode()));
+        ChatRequest req = request == null ? new ChatRequest(List.of(), null, null, null) : request;
+        return Result.ok(aiService.chat(req.messages(), req.shopId(), req.mode(), req.conversationId()));
     }
 
+    /**
+     * 清空某个会话的服务端记忆。
+     * <p>
+     * 走现有鉴权：/ai/** 在白名单里，所以这里手动校验登录态，
+     * 未登录直接返回 401（与 LoginInterceptor 的行为一致）。
+     */
+    @DeleteMapping("/chat/{conversationId}")
+    public Result clearConversation(@PathVariable("conversationId") String conversationId,
+                                    HttpServletResponse response) {
+        if (UserHolder.getUser() == null) {
+            response.setStatus(401);
+            return Result.fail("请先登录");
+        }
+        if (!conversationId.matches("[A-Za-z0-9_-]{1,64}")) {
+            return Result.fail("会话 id 格式错误");
+        }
+        aiService.clearConversation(conversationId);
+        return Result.ok();
+    }
     /** 生成探店笔记草稿 */
     @PostMapping("/blog/draft")
     public Result draftBlog(@Valid @RequestBody(required = false) BlogDraftRequest request) {

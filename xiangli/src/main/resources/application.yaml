@@ -105,6 +105,11 @@ xiangli:
     plan-max-steps: 5
     agent-timeout-millis: 25000
     # 舱壁：限制同时调用模型的请求数，超出的立刻降级（不排队）
+    # 服务端会话记忆：关闭时完全走前端回放历史，行为不变
+    memory:
+      enabled: false
+      max-messages: 20
+      max-conversations: 1000
     bulkhead:
       max-concurrent: 16
       wait-millis: 0

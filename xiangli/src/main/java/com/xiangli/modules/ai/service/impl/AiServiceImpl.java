@@ -12,6 +12,7 @@ import com.xiangli.modules.ai.AiProperties;
 import com.xiangli.modules.ai.agent.AgentLoopFlow;
 import com.xiangli.modules.ai.agent.FlowResult;
 import com.xiangli.modules.ai.agent.PlanExecuteFlow;
+import com.xiangli.modules.ai.memory.AiChatMemory;
 import com.xiangli.modules.ai.dto.BlogDraft;
 import com.xiangli.modules.ai.dto.ChatLink;
 import com.xiangli.modules.ai.dto.ChatMessage;
@@ -94,6 +95,9 @@ public class AiServiceImpl implements IAiService {
     @Resource
     private AiBulkhead aiBulkhead;
 
+    @Resource
+    private AiChatMemory aiChatMemory;
+
     /** 对话时最多带多少条历史，太多会拖长首字节时间 */
     private static final int MAX_HISTORY = 10;
     /** 单条消息截断长度 */
@@ -159,7 +163,7 @@ public class AiServiceImpl implements IAiService {
 
     // ---------------------------------------------------------------- 对话
     @Override
-    public ChatReply chat(List<ChatMessage> messages, Long shopId, String mode) {
+    public ChatReply chat(List<ChatMessage> messages, Long shopId, String mode, String rawConversationId) {
         List<ChatMessage> safe = sanitize(messages);
         if (safe.isEmpty()) {
             return new ChatReply("你好，我是巷里的探店助手。可以问我现在看的这家店值不值得去，"
@@ -167,8 +171,14 @@ public class AiServiceImpl implements IAiService {
                     false, List.of(), List.of(), AiRoute.SIMPLE.name(), List.of());
         }
 
+        // 服务端记忆开启时，历史以服务端为准，前端只贡献「最新一句话」；关闭时完全走原来的前端回放。
+        String conversationId = StrUtil.trimToNull(rawConversationId);
+        boolean memoryEnabled = conversationId != null && aiProperties.getMemory().isEnabled();
+        String latestUser = lastUserText(safe);
+        List<ChatMessage> history = memoryEnabled ? mergeHistory(conversationId, latestUser) : safe;
+
         // 先决定走哪条路：简单回答 / 单 Agent 循环 / Plan-And-Execute
-        AiIntentRouter.Decision decision = intentRouter.decide(lastUserText(safe), mode);
+        AiIntentRouter.Decision decision = intentRouter.decide(latestUser, mode);
         List<String> steps = new ArrayList<>();
         steps.add("路由：" + decision.route().label() + "（" + decision.reason() + "）");
 
@@ -191,12 +201,12 @@ public class AiServiceImpl implements IAiService {
             String area = null;
             String keyword = null;
             int used = 0;
-            for (int i = safe.size() - 1; i >= 0 && used < CONTEXT_WINDOW; i--) {
-                if (!"user".equals(safe.get(i).role())) {
+            for (int i = history.size() - 1; i >= 0 && used < CONTEXT_WINDOW; i--) {
+                if (!"user".equals(history.get(i).role())) {
                     continue;
                 }
                 used++;
-                String text = safe.get(i).content();
+                String text = history.get(i).content();
                 if (area == null) {
                     area = firstHit(text, AREA_WORDS);
                 }
@@ -230,8 +240,8 @@ public class AiServiceImpl implements IAiService {
 
             // 复杂流程；规划失败（模型没按格式输出）时返回 null，退回简单回答
             FlowResult flow = switch (decision.route()) {
-                case AGENT -> agentLoopFlow.run(safe, context);
-                case PLAN_EXECUTE -> planExecuteFlow.run(safe, context);
+                case AGENT -> agentLoopFlow.run(history, context);
+                case PLAN_EXECUTE -> planExecuteFlow.run(history, context);
                 case SIMPLE -> null;
             };
 
@@ -239,13 +249,15 @@ public class AiServiceImpl implements IAiService {
                 if (decision.route() != AiRoute.SIMPLE) {
                     steps.add("复杂流程没有产出结果，退回简单回答");
                 }
-                return simpleReply(safe, related, context, links, decision, steps);
+                return remember(simpleReply(history, related, context, links, decision, steps),
+                        memoryEnabled, conversationId, latestUser);
             }
 
             mergeLinks(links, flow.shops());
             steps.addAll(flow.steps());
             List<String> sources = collectSources(related, flow.shops());
-            return new ChatReply(flow.reply(), false, sources, links, decision.route().name(), steps);
+            return remember(new ChatReply(flow.reply(), false, sources, links, decision.route().name(), steps),
+                    memoryEnabled, conversationId, latestUser);
         } catch (Exception e) {
             log.warn("AI 对话失败，降级为提示语：{}", e.getMessage());
             return new ChatReply("我这会儿有点忙，稍后再试试？也可以先看看店铺详情里的「AI 点评摘要」。",
@@ -255,6 +267,39 @@ public class AiServiceImpl implements IAiService {
         }
     }
 
+    /** 服务端历史 + 最新一句，再走一遍 sanitize 兜底（单条截断、条数上限） */
+    private List<ChatMessage> mergeHistory(String conversationId, String latestUser) {
+        List<ChatMessage> merged = new ArrayList<>(aiChatMemory.history(conversationId));
+        if (StrUtil.isNotBlank(latestUser)) {
+            boolean alreadyLast = !merged.isEmpty()
+                    && "user".equals(merged.get(merged.size() - 1).role())
+                    && latestUser.equals(merged.get(merged.size() - 1).content());
+            if (!alreadyLast) {
+                merged.add(new ChatMessage("user", latestUser));
+            }
+        }
+        return sanitize(merged);
+    }
+
+    /**
+     * 写入会话记忆。
+     * <p>
+     * 只有「模型真的答出来了」才写：降级回复（fallback=true）不写，
+     * 否则下一轮模型会把「我这会儿有点忙」当成自己说过的话，越聊越乱。
+     * 舱壁拒绝、无 Key、异常三条路径在调用本方法前就已 return，天然不落库。
+     */
+    ChatReply remember(ChatReply reply, boolean memoryEnabled, String conversationId, String latestUser) {
+        if (memoryEnabled && reply != null && !reply.fallback()
+                && StrUtil.isNotBlank(latestUser) && StrUtil.isNotBlank(reply.reply())) {
+            aiChatMemory.addTurn(conversationId, latestUser, reply.reply());
+        }
+        return reply;
+    }
+
+    @Override
+    public void clearConversation(String conversationId) {
+        aiChatMemory.clear(conversationId);
+    }
     /** 简单流程：一次调用直接回答，保持原有行为不变 */
     private ChatReply simpleReply(List<ChatMessage> safe, List<Shop> related, String context,
                                   List<ChatLink> links, AiIntentRouter.Decision decision, List<String> steps) {

@@ -61,6 +61,23 @@ public class AiProperties {
     /** 舱壁：限制同时进行的 AI 调用，防止慢调用占满 Tomcat 线程 */
     private Bulkhead bulkhead = new Bulkhead();
 
+    /** 服务端会话记忆（关闭时行为与「前端回放历史」完全一致） */
+    private Memory memory = new Memory();
+
+    /** AI 会话记忆配置，对应 {@code xiangli.ai.memory.*} */
+    @Data
+    public static class Memory {
+
+        /** 总开关；默认关闭，只有显式开启才启用服务端会话 */
+        private boolean enabled = false;
+
+        /** 每个会话最多保留多少条消息（user + assistant 合计） */
+        private int maxMessages = 20;
+
+        /** 最多同时保留多少个会话，超出按 LRU 淘汰，防止内存无限增长 */
+        private int maxConversations = 1000;
+    }
+
     /** AI 舱壁配置，对应 {@code xiangli.ai.bulkhead.*} */
     @Data
     public static class Bulkhead {

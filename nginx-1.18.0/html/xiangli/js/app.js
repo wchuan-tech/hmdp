@@ -1441,6 +1441,8 @@
   /* ---------------- AI 助手小窗 ---------------- */
   var aiHistory = [];
   var aiBusy = false;
+  /** 服务端会话 id：首次发消息时生成，点「新对话」后重置 */
+  var aiConversationId = null;
 
   function initAiWidget() {
     if (document.getElementById('aiFab')) return;
@@ -1459,6 +1461,7 @@
     panel.innerHTML =
       '<div class="ai-head">' +
         '<div class="row" style="gap:6px"><b>巷里助手</b>' +
+        '<button id="aiNew" type="button" title="开始新对话" style="border:none;background:transparent;color:#f97316;cursor:pointer;font-size:12px;padding:0">新对话</button>' +
         '<span class="ai-badge" id="aiBadge">…</span></div>' +
         '<button class="ai-close" id="aiClose" type="button" title="收起">×</button>' +
       '</div>' +
@@ -1479,6 +1482,13 @@
       }
     };
     document.getElementById('aiClose').onclick = function () { panel.hidden = true; };
+    document.getElementById('aiNew').onclick = function () {
+      aiHistory = [];
+      aiConversationId = null;
+      var box = document.getElementById('aiMsgs');
+      if (box) box.innerHTML = '';
+      ensureAiGreeting();
+    };
     document.getElementById('aiSend').onclick = sendAiMessage;
     document.getElementById('aiText').addEventListener('keydown', function (e) {
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendAiMessage(); }
@@ -1583,6 +1593,12 @@
     bubble.parentNode.insertBefore(bar, bubble.nextSibling);
   }
 
+  /** 会话 id：优先 crypto.randomUUID，老浏览器退回时间戳+随机串 */
+  function newAiConversationId() {
+    if (window.crypto && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+    return 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+  }
+
   function sendAiMessage() {
     if (aiBusy) return;
     var input = document.getElementById('aiText');
@@ -1591,12 +1607,13 @@
     input.value = '';
     appendAiMsg('user', text);
     aiHistory.push({ role: 'user', content: text });
+    if (!aiConversationId) aiConversationId = newAiConversationId();
 
     aiBusy = true;
     var bubble = appendAiMsg('bot', '正在思考…');
     bubble.classList.add('typing');
 
-    api.post('/ai/chat', { messages: aiHistory.slice(-10), shopId: aiCurrentShopId() })
+    api.post('/ai/chat', { messages: aiHistory.slice(-10), shopId: aiCurrentShopId(), conversationId: aiConversationId })
       .then(function (res) {
         res = res || {};
         var reply = res.reply || '（没有收到回复）';

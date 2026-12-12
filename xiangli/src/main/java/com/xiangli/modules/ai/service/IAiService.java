@@ -41,18 +41,32 @@ public interface IAiService {
      * @param shopId   当前浏览的店铺，可为空
      */
     default ChatReply chat(List<ChatMessage> messages, Long shopId) {
-        return chat(messages, shopId, null);
+        return chat(messages, shopId, null, null);
     }
 
     /**
      * 多轮对话，可指定处理路径。
-     * <p>
-     * 路由分三条：简单回答、单 Agent 循环、Plan-And-Execute，
-     * 判定逻辑见 {@code AiIntentRouter}。
      *
      * @param mode simple / agent / plan；为空则自动判断
      */
-    ChatReply chat(List<ChatMessage> messages, Long shopId, String mode);
+    default ChatReply chat(List<ChatMessage> messages, Long shopId, String mode) {
+        return chat(messages, shopId, mode, null);
+    }
+
+    /**
+     * 多轮对话，可指定处理路径与会话 id。
+     * <p>
+     * 路由分三条：简单回答、单 Agent 循环、Plan-And-Execute，
+     * 判定逻辑见 {@code AiIntentRouter}。
+     * 传了 {@code conversationId} 且开启记忆时，历史由服务端维护，前端只需带最新一句话。
+     *
+     * @param mode           simple / agent / plan；为空则自动判断
+     * @param conversationId 服务端会话 id；为空则退回前端回放历史
+     */
+    ChatReply chat(List<ChatMessage> messages, Long shopId, String mode, String conversationId);
+
+    /** 清空某个会话的服务端记忆 */
+    void clearConversation(String conversationId);
 
     /** 当前是否接入了真实模型；false 表示前端应显示「演示模式」 */
     boolean liveMode();

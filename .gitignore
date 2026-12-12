@@ -28,3 +28,6 @@ threads.txt
 ts-*.txt
 api.txt
 Synchronizing Timer.jmx
+
+# 向量库落盘文件（可由 /ai/admin/reindex 重建）
+data/

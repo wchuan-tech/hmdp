@@ -3,7 +3,9 @@ package com.xiangli.modules.ai.controller;
 import com.xiangli.modules.content.entity.Blog;
 import com.xiangli.modules.shop.entity.Shop;
 
+import cn.hutool.core.util.StrUtil;
 import com.xiangli.modules.ai.AiProperties;
+import com.xiangli.modules.ai.embedding.ShopVectorIndexer;
 import com.xiangli.modules.ai.dto.BlogDraftRequest;
 import com.xiangli.modules.ai.dto.ChatRequest;
 import com.xiangli.common.context.UserHolder;
@@ -41,6 +43,9 @@ public class AiController {
     @Resource
     private AiProperties aiProperties;
 
+    @Resource
+    private ShopVectorIndexer shopVectorIndexer;
+
     /**
      * 助手对话。
      * <p>
@@ -70,6 +75,24 @@ public class AiController {
         }
         aiService.clearConversation(conversationId);
         return Result.ok();
+    }
+    /**
+     * 重建向量索引（增量）。
+     * <p>
+     * 不在启动时自动全量嵌入：会拖慢启动、烧 token。这里显式触发，
+     * 鉴权沿用 sync-token 的做法——配了 {@code xiangli.ai.reindex-token} 就必须带
+     * {@code X-Reindex-Token} 请求头。
+     *
+     * @param limit 本次最多处理多少家店（受配置上限约束）
+     */
+    @PostMapping("/admin/reindex")
+    public Result reindex(@RequestHeader(value = "X-Reindex-Token", required = false) String token,
+                          @RequestParam(value = "limit", defaultValue = "200") int limit) {
+        if (StrUtil.isNotBlank(aiProperties.getReindexToken())
+                && !aiProperties.getReindexToken().equals(token)) {
+            return Result.fail("token 不匹配");
+        }
+        return Result.ok(shopVectorIndexer.reindex(limit));
     }
     /** 生成探店笔记草稿 */
     @PostMapping("/blog/draft")

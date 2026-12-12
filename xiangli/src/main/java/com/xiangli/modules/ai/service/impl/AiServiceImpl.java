@@ -12,6 +12,7 @@ import com.xiangli.modules.ai.AiProperties;
 import com.xiangli.modules.ai.agent.AgentLoopFlow;
 import com.xiangli.modules.ai.agent.FlowResult;
 import com.xiangli.modules.ai.agent.PlanExecuteFlow;
+import com.xiangli.modules.ai.embedding.ShopVectorIndexer;
 import com.xiangli.modules.ai.memory.AiChatMemory;
 import com.xiangli.modules.ai.dto.BlogDraft;
 import com.xiangli.modules.ai.dto.ChatLink;
@@ -97,6 +98,9 @@ public class AiServiceImpl implements IAiService {
 
     @Resource
     private AiChatMemory aiChatMemory;
+
+    @Resource
+    private ShopVectorIndexer shopVectorIndexer;
 
     /** 对话时最多带多少条历史，太多会拖长首字节时间 */
     private static final int MAX_HISTORY = 10;
@@ -231,6 +235,9 @@ public class AiServiceImpl implements IAiService {
                 }
             }
 
+            // 语义补位：关键词命中不足 3 家时才走向量，省一次 embedding 调用
+            related = mergeSemantic(related, latestUser, shopId == null);
+
             String context = buildChatSystem(current, related, searched, fallbackNote);
             List<ChatLink> links = new ArrayList<>();
             if (current != null) {
@@ -299,6 +306,32 @@ public class AiServiceImpl implements IAiService {
     @Override
     public void clearConversation(String conversationId) {
         aiChatMemory.clear(conversationId);
+    }
+    /**
+     * 关键词结果不足时，用向量检索补位。
+     * <p>
+     * 三条边界：命中 ≥ 3 家不走向量（省一次 embedding）；不在看单店时才算
+     * （正在看某家店的问题不需要推荐别的店）；结果按 shopId 去重，总数仍限 5 家。
+     * 向量检索内部已做超时与降级，这里拿到空列表就原样返回。
+     */
+    List<Shop> mergeSemantic(List<Shop> related, String query, boolean allowed) {
+        if (!allowed || related.size() >= 3 || StrUtil.isBlank(query)) {
+            return related;
+        }
+        List<Shop> semantic = shopVectorIndexer.lookup(query, SEARCH_LIMIT);
+        if (semantic.isEmpty()) {
+            return related;
+        }
+        List<Shop> merged = new ArrayList<>(related);
+        for (Shop shop : semantic) {
+            if (merged.size() >= SEARCH_LIMIT) {
+                break;
+            }
+            if (merged.stream().noneMatch(item -> item.getId().equals(shop.getId()))) {
+                merged.add(shop);
+            }
+        }
+        return merged;
     }
     /** 简单流程：一次调用直接回答，保持原有行为不变 */
     private ChatReply simpleReply(List<ChatMessage> safe, List<Shop> related, String context,

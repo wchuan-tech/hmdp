@@ -57,6 +57,9 @@ public class AiProperties {
     /** 舱壁：限制同时进行的 AI 调用，防止慢调用占满 Tomcat 线程 */
     private Bulkhead bulkhead = new Bulkhead();
 
+    /** 重建向量索引的 token；配了就必须带 X-Reindex-Token 请求头 */
+    private String reindexToken = "";
+
     /** 服务端会话记忆（关闭时行为与「前端回放历史」完全一致） */
     private Memory memory = new Memory();
 

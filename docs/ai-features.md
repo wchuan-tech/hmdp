@@ -462,6 +462,72 @@ public class RedisChatMemoryRepository implements ChatMemoryRepository { ... }
 **前端**：首次发消息时生成 `crypto.randomUUID()`，点「新对话」重新生成。
 
 ---
+### 3.10 MCP 外部工具接入
+
+**目标**：通过 MCP 协议把外部 server 暴露的工具接进 Agent，和本地三个工具同权。
+
+**默认关闭**。MCP server 是外部进程或远端服务，接进来等于把它的能力当作本机能力——
+工具能查什么、能改什么，取决于那个 server 的实现，所以默认不开是对的默认值。
+
+```yaml
+xiangli:
+  ai:
+    mcp:
+      enabled: false                 # 总开关
+      command: node                  # 启动外部 server 的命令
+      args: ["../tools/mcp/demo-server.js"]
+      request-timeout-seconds: 5     # 单次请求超时
+      initialization-timeout-seconds: 5
+```
+
+**连接方式选了 stdio**：本地起一个子进程，JSON-RPC 走 stdin/stdout。
+理由：不依赖任何远端服务、离线可复现、进程随应用退出。
+
+复现方式：
+
+```powershell
+# 1) 仓库自带的演示 server（只用 node 内置模块）
+node tools/mcp/demo-server.js
+
+# 2) 打开开关后启动应用
+$env: XIANGLI_AI_MCP_ENABLED = "true"
+pwsh -File tools/run-with-ai-key.ps1 -Port 8082
+
+# 3) 问一句让它调外部工具
+POST /ai/chat {"mode":"agent","messages":[{"role":"user","content":"用 shopPitch 工具给「海底捞」写一句推荐语"}]}
+```
+
+**为什么不走 Spring AI 的 MCP 自动配置**：`spring.ai.mcp.client.*` 会在启动时建立连接，
+server 起不来就可能拖住启动。这里改用手动懒加载（`McpToolProvider`）：
+
+| 行为 | 实现 |
+|---|---|
+| 启动不连接 | 第一次真的要调工具时才连 |
+| 连不上只降级 | `log.warn` + 返回空列表，本次对话继续用本地工具 |
+| 失败后冷却 60 秒 | 避免 server 挂掉后每个请求都卡满 5 秒 |
+| 握手/请求限时 | 各 5 秒，防止坏 server 拖死对话 |
+
+**工具合并规则**（`AiToolRegistry`）：
+
+| 场景 | 行为 |
+|---|---|
+| 本地 + MCP 不同名 | 本地在前，MCP 追加 |
+| 同名 | 本地优先，MCP 侧改名 `mcp_原名`，并打 warn（不静默覆盖） |
+| 总数 > 20 | 按「本地 → MCP」顺序截断并告警 |
+| MCP 工具执行抛异常 | 转成「工具 X 执行失败：…」文本返回，不冲出循环 |
+
+**实测**（DeepSeek + 本地 demo server）：
+
+| 场景 | 结果 |
+|---|---|
+| MCP 开启，调用 `shopPitch` | 4.2s，3 步，回复用了外部工具的结果 |
+| MCP 开启但 server 启动失败 | HTTP 200，正常回答，模型说明「没有这个工具」，7s（含 5s 连接超时） |
+| MCP 关闭（默认） | 工具列表仍为本地 3 个，启动无 MCP 日志 |
+
+**已知粗糙点**：MCP 工具返回的内容是 SDK 的 JSON 结构（形如 `[{"text":"…"}]`），
+模型能读懂，但直接展示不好看；后续可以加一层文本抽取。
+
+---
 ## 4. 代码结构
 
 ```
@@ -474,6 +540,10 @@ com.xiangli.modules.ai
 ├── router/
 │   ├── AiRoute         # SIMPLE / AGENT / PLAN_EXECUTE
 │   └── AiIntentRouter  # 规则判定 + 前端 mode 覆盖
+├── mcp/
+│   ├── McpClientProperties     # xiangli.ai.mcp.* 配置
+│   ├── McpToolProvider         # 懒连接 + 失败降级 + 冷却
+│   └── McpToolCallbackAdapter  # 改名 + 异常转文本
 ├── memory/
 │   ├── AiChatMemory            # 会话记忆门面：只存一问一答、清洗、窗口截断
 │   ├── LruChatMemoryRepository # 有容量上限的存储（access-order LRU）

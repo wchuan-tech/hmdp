@@ -10,14 +10,15 @@ import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.ToolCallback;
-import org.springframework.ai.tool.method.MethodToolCallbackProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.HashMap;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * 单 Agent 循环（ReAct 风格，原生 function calling）。
@@ -51,32 +52,24 @@ public class AgentLoopFlow {
 
     private final AiClient aiClient;
     private final AiProperties properties;
-    private final List<ToolCallback> toolCallbacks;
-    private final Map<String, ToolCallback> callbacksByName;
+    private final Supplier<List<ToolCallback>> callbacksSupplier;
 
-    /** 生产装配：从 {@link AiToolBox} 的 {@code @Tool} 方法生成回调 */
+    /** 生产装配：工具由注册表提供，MCP 工具在第一次真的要用时才连接 */
     @Autowired
-    public AgentLoopFlow(AiClient aiClient, AiToolBox toolBox, AiProperties properties) {
-        this(aiClient, properties, buildCallbacks(toolBox));
+    public AgentLoopFlow(AiClient aiClient, AiToolRegistry toolRegistry, AiProperties properties) {
+        this(aiClient, properties, toolRegistry::toolCallbacks);
     }
 
     /** 测试装配：直接注入回调，便于伪造工具行为 */
     AgentLoopFlow(AiClient aiClient, AiProperties properties, List<ToolCallback> callbacks) {
-        this.aiClient = aiClient;
-        this.properties = properties;
-        this.toolCallbacks = List.copyOf(callbacks);
-        Map<String, ToolCallback> byName = new HashMap<>();
-        for (ToolCallback callback : callbacks) {
-            byName.put(callback.getToolDefinition().name(), callback);
-        }
-        this.callbacksByName = Map.copyOf(byName);
+        this(aiClient, properties, () -> callbacks);
     }
 
-    private static List<ToolCallback> buildCallbacks(AiToolBox toolBox) {
-        return List.of(MethodToolCallbackProvider.builder()
-                .toolObjects(toolBox)
-                .build()
-                .getToolCallbacks());
+    private AgentLoopFlow(AiClient aiClient, AiProperties properties,
+                          Supplier<List<ToolCallback>> callbacksSupplier) {
+        this.aiClient = aiClient;
+        this.properties = properties;
+        this.callbacksSupplier = callbacksSupplier;
     }
 
     /**
@@ -90,6 +83,13 @@ public class AgentLoopFlow {
         long budget = properties.getAgentTimeoutMillis() > 0 ? properties.getAgentTimeoutMillis() : 25000L;
         long deadline = System.currentTimeMillis() + budget;
 
+        // 每次对话解析一次工具列表：MCP 可能刚连上，也可能刚掉线
+        List<ToolCallback> toolCallbacks = callbacksSupplier.get();
+        Map<String, ToolCallback> callbacksByName = new HashMap<>();
+        for (ToolCallback callback : toolCallbacks) {
+            callbacksByName.put(callback.getToolDefinition().name(), callback);
+        }
+
         List<String> steps = new ArrayList<>();
         List<Shop> touched = new ArrayList<>();
         StringBuilder trace = new StringBuilder();
@@ -102,7 +102,7 @@ public class AgentLoopFlow {
                 break;
             }
 
-            ChatResponse response = callModel(history, context, trace, touched);
+            ChatResponse response = callModel(history, context, trace, touched, toolCallbacks);
             if (response == null || response.getResult() == null) {
                 // 模型偶尔会返回空响应（超时、被截断）；不抛异常，带着已有观察收尾
                 steps.add("第 " + (round + 1) + " 轮：模型返回为空，提前收尾");
@@ -171,7 +171,8 @@ public class AgentLoopFlow {
     }
 
     private ChatResponse callModel(List<ChatMessage> history, String context,
-                                   StringBuilder trace, List<Shop> touched) {
+                                   StringBuilder trace, List<Shop> touched,
+                                   List<ToolCallback> toolCallbacks) {
         List<Map<String, String>> payload = new ArrayList<>();
         payload.add(Map.of("role", "system", "content",
                 String.format(SYSTEM_AGENT, Math.max(1, properties.getAgentMaxSteps()))));

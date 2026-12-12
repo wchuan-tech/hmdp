@@ -166,6 +166,7 @@ docker compose down                # 停止（保留数据卷）
 - 分流用规则判定（可解释、不额外花一次模型调用），前端可用 `mode` 强制指定；回复里带 `route` 与 `steps` 便于排查
 - **舱壁隔离**：同时调用模型上限 16，超出立刻降级（不排队），保证 AI 再忙也不占用业务接口的 Tomcat 线程
 - 指标：`/actuator/metrics/xiangli.ai.inflight`、`/actuator/metrics/xiangli.ai.rejected`
+- **MCP 外部工具**：可选接入外部 MCP server（stdio，默认关闭），与本地工具同权；重名自动加 `mcp_` 前缀，连不上只降级
 
 ## 订单与异步任务
 

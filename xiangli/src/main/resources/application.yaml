@@ -46,6 +46,10 @@ spring:
     default-property-inclusion: non_null
   # Spring AI：底层仍是 OpenAI 兼容协议，这里指向 DeepSeek
   ai:
+    mcp:
+      client:
+        # 关掉 Spring AI 自带的 MCP 自动配置：我们用手动懒加载（见 McpToolProvider）
+        enabled: false
     openai:
       # 没配 Key 时给个占位值，让自动配置能正常启动；
       # 业务层用 AiProperties.usable() 拦住真实调用，所以占位值不会被发出去
@@ -104,6 +108,13 @@ xiangli:
     agent-timeout-millis: 25000
     # 舱壁：限制同时调用模型的请求数，超出的立刻降级（不排队）
     # 服务端会话记忆：关闭时完全走前端回放历史，行为不变
+    # MCP 客户端：默认关闭；开启后第一次用到工具时才连接外部进程，连不上只降级
+    mcp:
+      enabled: false
+      command: node
+      args: ["../tools/mcp/demo-server.js"]
+      request-timeout-seconds: 5
+      initialization-timeout-seconds: 5
     memory:
       enabled: false
       max-messages: 20

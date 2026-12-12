@@ -1,0 +1,44 @@
+package com.xiangli.modules.ai.mcp;
+
+import lombok.Data;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.stereotype.Component;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * MCP 客户端配置，对应 {@code xiangli.ai.mcp.*}。
+ * <p>
+ * 默认关闭：MCP server 是外部进程/远端服务，接进来等于把它的能力等同于本机权限，
+ * 不确定的场景不应该默认打开。
+ * <p>
+ * 这里没有复用 Spring AI 的 {@code spring.ai.mcp.client.*}：
+ * 那套自动配置会在启动时建立连接，server 起不来就可能拖住应用启动。
+ * 我们自己按需连接（第一次真的要用工具时才连），失败只降级不阻塞。
+ */
+@Data
+@Component
+@ConfigurationProperties(prefix = "xiangli.ai.mcp")
+public class McpClientProperties {
+
+    /** 总开关：关闭时不会启动任何外部进程，也不会加载任何工具 */
+    private boolean enabled = false;
+
+    /** 启动 MCP server 的命令，例如 node / npx / python */
+    private String command = "";
+
+    /** 传给命令的参数 */
+    private List<String> args = new ArrayList<>();
+
+    /** 额外环境变量 */
+    private Map<String, String> env = new HashMap<>();
+
+    /** 单次请求超时（秒），默认 5 秒，避免一次工具调用拖死整个对话 */
+    private int requestTimeoutSeconds = 5;
+
+    /** 初始化握手超时（秒），默认 5 秒 */
+    private int initializationTimeoutSeconds = 5;
+}

@@ -51,11 +51,7 @@ public class AiProperties {
 
     /** Plan-And-Execute 最多拆几个子任务 */
     private int planMaxSteps = 5;
-
-    /** 模型输出格式不对时最多纠正几次（不计入工具调用次数） */
-    private int agentMaxRetries = 1;
-
-    /** 复杂流程的总耗时预算（毫秒），超了就带着已有结果收尾 */
+/** 复杂流程的总耗时预算（毫秒），超了就带着已有结果收尾 */
     private int agentTimeoutMillis = 25000;
 
     /** 舱壁：限制同时进行的 AI 调用，防止慢调用占满 Tomcat 线程 */

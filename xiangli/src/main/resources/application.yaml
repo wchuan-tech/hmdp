@@ -100,8 +100,6 @@ xiangli:
     comment-max-chars: 120
     # 路由分流：单 Agent 循环最多调几次工具 / Plan 最多拆几步 / 总耗时预算
     agent-max-steps: 4
-    # 模型输出格式跑偏时最多回填几次纠正指令（不计入工具调用次数）
-    agent-max-retries: 1
     plan-max-steps: 5
     agent-timeout-millis: 25000
     # 舱壁：限制同时调用模型的请求数，超出的立刻降级（不排队）

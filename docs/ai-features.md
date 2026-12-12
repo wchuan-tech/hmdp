@@ -279,29 +279,49 @@ return SIMPLE;
 
 前端也可以强制：`POST /ai/chat {"mode":"agent"}`，方便演示和排查。
 
-**Agent 循环**（`AgentLoopFlow`）用「让模型输出 JSON」而不是原生 function calling：
+**Agent 循环**（`AgentLoopFlow`）用 Spring AI 的原生 function calling：
 
 ```
-{"thought":"用户问营业时间，需要先确认是哪家店","action":"shopDetail","args":{"shopId":12}}
-{"thought":"已有足够信息","final":"给用户的回答"}
+工具 schema 由 @Tool 注解生成，模型直接返回 tool_calls：
+  {"name":"shopDetail","arguments":"{\"shopId\":12}"}
+工具执行后结果回填，模型给出最终文本回答。
 ```
 
-`thought` 是可选的：模型先写一句「为什么做这一步」，这句思考会写进过程记录，
-下一轮模型看得到自己刚才在想什么——轨迹才是连续的，而不是每轮从零开始。
-缺 `thought` 的旧格式依然可用。
+**为什么只用框架的 schema、却手工执行工具**：
 
-这样做的好处：换模型不用改工具注册、解析失败可以退化成“把原文当回答”、整条链路可测试。
+用 `ToolCallingChatOptions.internalToolExecutionEnabled(false)` 关掉框架内置执行，
+由 `AgentLoopFlow` 自己驱动循环。因为三条既有约束都依赖「每轮之间做判断」：
 
-**四道保险**：
+- `steps` 轨迹要展示每一步调用了什么、结果如何；
+- 总耗时预算、最大步数要在调用前拦截；
+- 相同工具 + 相同参数的重复调用要能跳过。
+
+交给框架执行，这些中间过程就看不见了。
+
+**assistant 文本承载 thought**：模型常见的输出是「先说一句理由，再给 tool_calls」，
+这句文本会写进过程记录（`【模型说明】`），下一轮能看到自己刚才在想什么。
+它只进轨迹，**不进给用户看的回复**，也不单独占一条 step——前端按 `steps.length` 显示「（N 步）」。
+
+**新旧对比**：
+
+| 维度 | 旧：JSON 文本协议 | 新：原生 tool calling |
+|---|---|---|
+| 工具注册 | 手写 `describe()` 文案 + switch 分发 | `@Tool` 注解，框架生成 schema |
+| 模型输出 | 自己约定的 JSON，要截取和解析 | 结构化的 `tool_calls`，无需解析 |
+| 跑偏处理 | 格式纠正（最多重试 1 次） | 协议层不再有该问题；未知工具 / 空响应直接收尾 |
+| 可测试性 | mock 字符串 | mock `ChatResponse`，类型安全 |
+| 换模型 | 只要会按格式输出 JSON | 需要模型支持 `tools`（DeepSeek / OpenAI / 通义都支持） |
+
+**四道保险**（保留原有护栏）：
 
 | 保险 | 行为 |
 |---|---|
-| 最多调 4 次工具 | 超出后强制汇总，不再允许调工具 |
+| 最多调 4 次工具 | 超出后强制汇总，不再提供工具 |
 | 25 秒总预算 | 超时带着已有结果收尾 |
-| **格式纠正（最多 1 次）** | 非 JSON / 缺 action 和 final / final 为空 / 重复调用同一工具时，回填纠正指令让它重来，不把错误输出当回答 |
-| 纠错用尽 | 仍按「把原文当回答」降级，不抛异常给用户 |
+| 重复调用拦截 | 相同工具 + 相同参数只执行一次，第二次记轨迹并跳过 |
+| 异常与空响应 | 工具抛异常 → 记为失败文本继续；模型返回空 → 用上一轮观察兜底 |
 
-**工具集**（`AiToolBox`，全部只读）：
+**工具集**（`AiToolBox`，全部只读，`@Tool` 注解）：
 
 | 工具 | 参数 | 返回 |
 |---|---|---|
@@ -309,11 +329,10 @@ return SIMPLE;
 | `shopDetail` | `shopId` | 单店详情 |
 | `hotBlogs` | — | 热门笔记 + 所属店铺 |
 
-工具同时返回「给模型看的文本」和「命中的店铺实体」，后者用来生成可点击链接——
+工具返回给模型的是纯文本（`PlainTextToolResultConverter` 透传，避免默认 JSON 序列化多一层引号）；
+命中的店铺实体通过 `ToolContext` 旁路传回，用于生成可点击链接——
 和 3.6 的原则一致：**链接永远来自真实记录，不让模型拼。**
-
-`thought` 只进执行轨迹（`steps` 文案与过程记录），**不进给用户看的回复**，也不单独占一条 step——
-前端按 `steps.length` 显示「（N 步）」，多记一条会虚增步数。
+不用 ThreadLocal / 静态变量，避免并发下串数据。
 
 **Plan-And-Execute**（`PlanExecuteFlow`）：
 
@@ -330,11 +349,13 @@ return SIMPLE;
 | 输入 | 路由 | 耗时 | 轨迹 |
 |---|---|---:|---|
 | 你好 | SIMPLE | 0.6s | 无 |
-| 推荐临桂区评分高的店 | AGENT | 0.9s | 上下文已够，直接回答 |
-| 最近最火的探店笔记有哪些 | AGENT | 3.0s | 调用 `hotBlogs` → 5 家店链接 |
+| 推荐临桂区评分高的店 | AGENT | 1.7s | 上下文已够，直接回答；5 家店链接 |
+| 这家店营业时间是几点 | AGENT | 0.5s | 直接回答 |
+| 最近最火的探店笔记有哪些 | AGENT | 1.9s | tool_calls 调 `hotBlogs` → 5 家店链接 |
 | 临桂一日游怎么安排？中午吃什么？ | PLAN_EXECUTE | 4.9s | 拆 3 步 → 逐个执行 → 汇总 |
 | 帮我对比一下两家店 | PLAN_EXECUTE | 3.8s | 命中规划词「对比」 |
-| 这家店营业时间是几点 | AGENT | 1.1s | 命中查询词「营业」 |
+
+> PLAN 流程本阶段未改动，那两行沿用改造前的测量。
 
 ---
 ### 3.8 舱壁隔离：AI 慢调用不能拖垮全站
@@ -461,7 +482,8 @@ com.xiangli.modules.ai
 │   ├── AgentLoopFlow   # 单 Agent 循环（ReAct，JSON 协议）
 │   ├── PlanExecuteFlow # 先规划、再执行、最后汇总
 │   ├── AiToolBox       # 只读工具：searchShop / shopDetail / hotBlogs
-│   ├── AgentJson       # 从模型输出里抠 JSON
+│   ├── PlanJson        # 解析规划输出（只有 Plan 流程在用）
+│   ├── PlainTextToolResultConverter # 工具结果透传，避免多一层引号
 │   └── FlowResult      # 回答 + 执行轨迹 + 触达的店铺
 └── dto/
     ├── BlogDraftRequest / BlogDraft

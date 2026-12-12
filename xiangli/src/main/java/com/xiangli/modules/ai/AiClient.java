@@ -4,6 +4,9 @@ import com.xiangli.modules.user.entity.User;
 
 import cn.hutool.core.util.StrUtil;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.model.tool.ToolCallingChatOptions;
+import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.SystemMessage;
@@ -51,12 +54,7 @@ public class AiClient {
      * 多轮对话：调用方自己拼好完整 messages（含 system）。
      */
     public String chatMessages(List<Map<String, String>> messages) {
-        if (!properties.usable()) {
-            throw new AiException("未配置 AI Key（xiangli.ai.api-key / DEEPSEEK_API_KEY）", "MISSING_KEY");
-        }
-        if (chatClient == null) {
-            throw new AiException("容器里没有可用的 ChatModel，检查 spring.ai.openai.* 配置", "NO_MODEL");
-        }
+        requireUsable();
 
         List<Message> promptMessages = messages.stream().map(this::toMessage).toList();
         try {
@@ -75,6 +73,55 @@ public class AiClient {
         }
     }
 
+    /**
+     * 带工具的多轮对话，返回原始 {@link ChatResponse}。
+     * <p>
+     * 关闭框架内置的工具执行（{@code internalToolExecutionEnabled(false)}），
+     * 由 {@code AgentLoopFlow} 自己驱动循环——因为 steps 轨迹、耗时预算、
+     * 重复调用拦截、工具结果裁剪都依赖手工控制；交给框架执行就看不到中间过程了。
+     * <p>
+     * 不把 ChatClient 暴露给业务层：模型调用的超时、异常包装统一在这一层处理。
+     *
+     * @param messages       完整消息（含 system）
+     * @param toolCallbacks  可调用的工具
+     * @param toolContext    传给工具侧的信箱（例如店铺收集器）
+     */
+    public ChatResponse chatWithTools(List<Map<String, String>> messages,
+                                      List<ToolCallback> toolCallbacks,
+                                      Map<String, Object> toolContext) {
+        requireUsable();
+
+        List<Message> promptMessages = messages.stream().map(this::toMessage).toList();
+        ToolCallingChatOptions options = ToolCallingChatOptions.builder()
+                .toolCallbacks(toolCallbacks == null ? List.of() : toolCallbacks)
+                .internalToolExecutionEnabled(false)
+                .toolContext(toolContext == null ? Map.of() : toolContext)
+                .build();
+        try {
+            ChatResponse response = chatClient.prompt()
+                    .messages(promptMessages)
+                    .options(options)
+                    .call()
+                    .chatResponse();
+            if (response == null || response.getResult() == null || response.getResult().getOutput() == null) {
+                throw new AiException("AI 返回内容为空", "BAD_RESPONSE");
+            }
+            return response;
+        } catch (AiException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new AiException("调用 AI 失败：" + e.getMessage(), "HTTP_ERROR", e);
+        }
+    }
+
+    private void requireUsable() {
+        if (!properties.usable()) {
+            throw new AiException("未配置 AI Key（xiangli.ai.api-key / DEEPSEEK_API_KEY）", "MISSING_KEY");
+        }
+        if (chatClient == null) {
+            throw new AiException("容器里没有可用的 ChatModel，检查 spring.ai.openai.* 配置", "NO_MODEL");
+        }
+    }
     private Message toMessage(Map<String, String> message) {
         String role = message.getOrDefault("role", "user");
         String content = message.getOrDefault("content", "");

@@ -7,7 +7,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 /**
- * 解析模型输出里的 JSON。
+ * 解析规划输出的 JSON（只有 Plan-And-Execute 在用）。
  * <p>
  * 模型经常在 JSON 外面包一层 ```json 或加一段“好的，我来…”，
  * 所以这里只做一件事：从左花括号起截到匹配的右花括号为止，再交给 Jackson。
@@ -16,7 +16,7 @@ import org.springframework.stereotype.Component;
 @Slf4j
 @Component
 @RequiredArgsConstructor
-public class AgentJson {
+public class PlanJson {
 
     private final ObjectMapper objectMapper;
 

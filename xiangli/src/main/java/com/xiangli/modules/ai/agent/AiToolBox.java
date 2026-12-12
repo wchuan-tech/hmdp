@@ -7,9 +7,10 @@ import com.xiangli.modules.shop.entity.Shop;
 import com.xiangli.modules.shop.service.IShopService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.ai.chat.model.ToolContext;
+import org.springframework.ai.tool.annotation.Tool;
+import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.stereotype.Component;
-
-import com.fasterxml.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -20,17 +21,21 @@ import cn.hutool.core.util.StrUtil;
  * Agent 可调用的工具集。
  * <p>
  * 每个工具都是「读」操作，只查库、不写库——对话里不应该出现副作用。
- * 返回值同时给两样东西：
- * <ul>
- *   <li>{@code observation}：喂回模型的一段紧凑文本；</li>
- *   <li>{@code shops}：命中的店铺实体，调用方据此生成可点击链接。</li>
- * </ul>
- * 这样「给模型看的内容」和「给用户的链接」都来自同一批真实记录，不会出现模型编的店名。
+ * <p>
+ * 用 Spring AI 的 {@code @Tool} 而不是自己解析 JSON：工具的名字、描述、参数结构
+ * 由框架生成 schema 交给模型，换模型时不用改注册方式。
+ * <p>
+ * 命中的店铺实体通过 {@link ToolContext} 传回调用方（而不是返回值），
+ * 因为工具返回给模型的是字符串；店铺要用来生成可点击链接，只能走旁路。
+ * 用 ToolContext 而不是 ThreadLocal/静态变量：后者在并发和异步下会串数据。
  */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class AiToolBox {
+
+    /** 调用方往 ToolContext 里放一个 List&lt;Shop&gt; 收集器，工具把命中的店塞进去 */
+    public static final String SHOPS_KEY = "shops";
 
     private static final int LIMIT = 5;
 
@@ -40,37 +45,43 @@ public class AiToolBox {
     private final IShopService shopService;
     private final IBlogService blogService;
 
-    /** 给模型看的工具说明 */
-    public String describe() {
-        return """
-                - searchShop  {"keyword":"火锅","area":"临桂"}  按名称/区域搜店铺，返回最多 5 家（评分、人均、地址）
-                - shopDetail  {"shopId":12}                     查某家店的详情
-                - hotBlogs    {}                                查当前热门笔记（标题、点赞数、所属店铺）
-                """;
+    @Tool(name = "searchShop", description = "按名称关键词和/或区域搜索店铺，返回最多 5 家店（名称、id、区域、评分、人均）。只返回库里的真实数据。", resultConverter = PlainTextToolResultConverter.class)
+    public String searchShop(
+            @ToolParam(required = false, description = "店铺名称关键词，例如 火锅、螺蛳粉") String keyword,
+            @ToolParam(required = false, description = "区域，例如 临桂、七星、象山") String area,
+            ToolContext toolContext) {
+        return emit(search(keyword, area), toolContext);
+    }
+
+    @Tool(name = "shopDetail", description = "按店铺 id 查详情：评分、人均、地址、评价数、营业时间。", resultConverter = PlainTextToolResultConverter.class)
+    public String shopDetail(
+            @ToolParam(description = "店铺 id，数字") Long shopId,
+            ToolContext toolContext) {
+        return emit(detail(shopId), toolContext);
+    }
+
+    @Tool(name = "hotBlogs", description = "查当前最热门的探店笔记（标题、点赞数、所属店铺）。", resultConverter = PlainTextToolResultConverter.class)
+    public String hotBlogs(ToolContext toolContext) {
+        return emit(hotNotes(), toolContext);
     }
 
     /**
-     * 执行一次工具调用。
-     *
-     * @param action 工具名
-     * @param args   参数（可能为空节点）
+     * 把观察结果返回给模型，同时把命中的店铺交给调用方的收集器。
+     * 工具本身不关心链接怎么拼，只保证「实体来自真实查询」。
      */
-    public ToolResult call(String action, JsonNode args) {
-        String name = StrUtil.blankToDefault(action, "").trim();
-        try {
-            return switch (name) {
-                case "searchShop" -> searchShop(text(args, "keyword"), text(args, "area"));
-                case "shopDetail" -> shopDetail(args);
-                case "hotBlogs" -> hotBlogs();
-                default -> new ToolResult("未知工具：" + name + "，可用工具见说明。", List.of());
-            };
-        } catch (Exception e) {
-            log.warn("工具 {} 执行失败: {}", name, e.getMessage());
-            return new ToolResult("工具 " + name + " 执行失败：" + e.getMessage(), List.of());
+    private String emit(ToolResult result, ToolContext toolContext) {
+        if (toolContext != null && toolContext.getContext() != null) {
+            Object collector = toolContext.getContext().get(SHOPS_KEY);
+            if (collector instanceof List<?> list) {
+                @SuppressWarnings("unchecked")
+                List<Shop> shops = (List<Shop>) list;
+                shops.addAll(result.shops());
+            }
         }
+        return result.observation();
     }
 
-    private ToolResult searchShop(String keyword, String area) {
+    private ToolResult search(String keyword, String area) {
         QueryWrapper<Shop> wrapper = new QueryWrapper<>();
         wrapper.notLike("name", SEED_NAME_PREFIX);
         if (StrUtil.isNotBlank(area)) {
@@ -102,8 +113,8 @@ public class AiToolBox {
         return new ToolResult("查到 " + shops.size() + " 家店:\n" + render(shops), shops);
     }
 
-    private ToolResult shopDetail(JsonNode args) {
-        long id = args == null ? 0 : args.path("shopId").asLong(0);
+    private ToolResult detail(Long shopId) {
+        long id = shopId == null ? 0 : shopId;
         if (id <= 0) {
             return new ToolResult("缺少参数 shopId。", List.of());
         }
@@ -122,7 +133,7 @@ public class AiToolBox {
         return new ToolResult(text, List.of(shop));
     }
 
-    private ToolResult hotBlogs() {
+    private ToolResult hotNotes() {
         QueryWrapper<Blog> wrapper = new QueryWrapper<>();
         // 排除压测造的数据：造数笔记的标题里带 seedblog / seedshop / 造数
         wrapper.notLike("title", "seed");
@@ -158,14 +169,6 @@ public class AiToolBox {
                     .append("\n");
         }
         return sb.toString();
-    }
-
-    private static String text(JsonNode args, String field) {
-        if (args == null || args.isNull()) {
-            return null;
-        }
-        String value = args.path(field).asText(null);
-        return StrUtil.isBlank(value) ? null : value.trim();
     }
 
     /**

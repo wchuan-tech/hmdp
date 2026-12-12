@@ -55,7 +55,7 @@ public class PlanExecuteFlow {
 
     private final AiClient aiClient;
     private final AiProperties properties;
-    private final AgentJson agentJson;
+    private final PlanJson planJson;
 
     /**
      * 执行 Plan-And-Execute。
@@ -127,7 +127,7 @@ public class PlanExecuteFlow {
     }
 
     private List<String> parsePlan(String raw, int maxSteps) {
-        JsonNode node = agentJson.tryParse(raw);
+        JsonNode node = planJson.tryParse(raw);
         if (node == null) {
             return List.of();
         }

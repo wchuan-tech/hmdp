@@ -1,0 +1,9 @@
+# 只需要 target 下的 jar，其余构建产物都排除，避免镜像上下文过大
+target/*
+!target/*.jar
+
+.git/
+.idea/
+*.iml
+*.log
+.DS_Store

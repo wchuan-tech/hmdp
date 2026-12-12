@@ -1,0 +1,163 @@
+server:
+  port: 8081
+  tomcat:
+    # 压测相关：默认值（线程 200 / 队列 100）接不住 500 个瞬时连接，
+    # 超出排队能力的连接会被 Windows 直接回 RST，客户端看到 Connection refused
+    threads:
+      max: 500
+    accept-count: 1000
+    max-connections: 10000
+spring:
+  application:
+    name: xiangli
+  config:
+    # 本地高德 Key 放在仓库根目录、不提交；文件不存在时自动忽略。
+    # 环境变量 XIANGLI_AMAP_KEY 仍可覆盖文件里的默认值。
+    import: optional:file:C:/develop/Git/Reposity/xiangli/xiangli-amap-key.yaml
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://127.0.0.1:3306/xiangli?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true
+    username: root
+    password: root
+  # 数据库版本管理：src/main/resources/db/migration/V*.sql
+  #   新环境：按版本顺序执行 V1、V2...
+  #   已有环境：schema 非空时直接打基线（标记为 V1），不会重复建表
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+    baseline-version: 1
+    baseline-description: baseline before flyway
+    validate-on-migrate: true
+  data:
+    redis:
+      # 本机 Windows 版 Redis（C:\develop\Redis），无密码，只监听 127.0.0.1
+      # 如需切回虚拟机：host 改成 192.168.88.128，并补一行 password: 123321
+      host: 127.0.0.1
+      port: 6379
+      lettuce:
+        pool:
+          # 压测时 500 并发只有 10 个连接，请求全在等连接 -> 单请求 RT 从 2ms 涨到 160ms+
+          max-active: 100
+          max-idle: 100
+          min-idle: 10
+          time-between-eviction-runs: 10s
+  jackson:
+    default-property-inclusion: non_null
+  # Spring AI：底层仍是 OpenAI 兼容协议，这里指向 DeepSeek
+  ai:
+    openai:
+      # 没配 Key 时给个占位值，让自动配置能正常启动；
+      # 业务层用 AiProperties.usable() 拦住真实调用，所以占位值不会被发出去
+      api-key: ${DEEPSEEK_API_KEY:sk-not-configured}
+      base-url: https://api.deepseek.com
+      chat:
+        options:
+          model: deepseek-chat
+          temperature: 0.7
+mybatis-plus:
+  type-aliases-package: com.xiangli.modules.user.entity,com.xiangli.modules.shop.entity,com.xiangli.modules.content.entity,com.xiangli.modules.social.entity,com.xiangli.modules.order.entity,com.xiangli.infrastructure.task
+xiangli:
+  # 图片上传目录，指向 nginx 的静态资源目录，上传后可直接通过 http://localhost:8080/imgs/ 访问
+  upload-dir: "C:/develop/Git/Reposity/xiangli/nginx-1.18.0/html/xiangli/imgs/"
+  # 高德店铺数据同步：key 建议用环境变量注入，避免把 Key 提交进仓库
+  amap:
+    key: ${XIANGLI_AMAP_KEY:}
+    base-url: https://restapi.amap.com
+    city: 桂林
+    per-type: 6
+    page-size: 25
+    request-interval-millis: 300
+    connect-timeout-millis: 5000
+    read-timeout-millis: 15000
+    image-download: true
+    # 触发 POST /shop/sync 的口令，留空表示不校验（仅本机开发建议留空）
+    sync-token: ${XIANGLI_SYNC_TOKEN:}
+    # 分类 id -> 高德搜索关键词，未配置的分类直接用分类名搜索
+    type-keywords:
+      1: 美食
+      2: KTV
+      3: 美发
+      4: 健身
+      5: 足疗按摩
+      6: 美容SPA
+      7: 亲子游乐
+      8: 酒吧
+      9: 轰趴馆
+      10: 美甲
+  # AI 能力：走 OpenAI 兼容协议（默认 DeepSeek）；没配 Key 时自动降级为规则兜底
+  ai:
+    enabled: true
+    base-url: https://api.deepseek.com
+    # Key 只从环境变量读：优先 DEEPSEEK_API_KEY，兼容旧的 XIANGLI_AI_KEY
+    api-key: "${DEEPSEEK_API_KEY:${XIANGLI_AI_KEY:}}"
+    model: deepseek-chat
+    connect-timeout-millis: 5000
+    # 大模型首字节可能很慢，读超时给足
+    read-timeout-millis: 30000
+    summary-cache-seconds: 21600
+    comment-limit: 30
+    comment-max-chars: 120
+    # 路由分流：单 Agent 循环最多调几次工具 / Plan 最多拆几步 / 总耗时预算
+    agent-max-steps: 4
+    # 模型输出格式跑偏时最多回填几次纠正指令（不计入工具调用次数）
+    agent-max-retries: 1
+    plan-max-steps: 5
+    agent-timeout-millis: 25000
+    # 舱壁：限制同时调用模型的请求数，超出的立刻降级（不排队）
+    bulkhead:
+      max-concurrent: 16
+      wait-millis: 0
+  seckill:
+    consumer-threads: 4
+    batch-size: 10
+    poll-block-seconds: 1
+    retry-backoff-millis: 1000
+    lock-wait-seconds: 3
+    # 空闲超过这个时长的 Pending 消息会被消费者认领重试（不单起巡检线程）
+    claim-min-idle-ms: 30000
+    # 消费者多久顺带做一次认领
+    claim-interval-ms: 10000
+    claim-batch-size: 50
+    # 同一条消息最多投递几次，超过转死信（stream.orders.dlq），不再无限重试
+    max-delivery: 5
+  # 订单：未支付自动取消
+  order:
+    timeout-minutes: 30
+    # 申请退款后延迟多久真正退款（秒），模拟支付渠道异步回调
+    refund-delay-seconds: 10
+  # 本地消息表：后台扫描间隔
+  async-task:
+    scan-interval-ms: 2000
+logging:
+  level:
+    com.xiangli: debug
+
+# ---------------------------------------------------------------
+# Actuator：运维端点
+#   /actuator/health      健康检查（DB / Redis / AI 配置）
+#   /actuator/info        应用信息
+#   /actuator/metrics     指标（QPS、RT、连接池、JVM）
+#   /actuator/threaddump  线程栈
+#   /actuator/loggers     运行时改日志级别
+# 只暴露这几个；env / beans / heapdump 等敏感端点不开。
+# 生产建议再用 management.server.port 单独开一个端口。
+# ---------------------------------------------------------------
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,threaddump,loggers
+  endpoint:
+    health:
+      show-details: always
+      show-components: always
+  info:
+    env:
+      enabled: true
+
+info:
+  app:
+    name: xiangli
+    description: 本地生活探店平台
+    java: ${java.version:unknown}

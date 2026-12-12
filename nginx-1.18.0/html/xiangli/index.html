@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>巷里 · 本地生活</title>
+<link rel="stylesheet" href="css/style.css?v=20261119-8">
+</head>
+<body>
+
+<header class="topbar">
+  <a class="brand" href="#/home">
+    <span class="logo">巷</span>
+    <span class="brand-text">
+      <b>巷里</b>
+      <small>本地生活 · 探店</small>
+    </span>
+  </a>
+  <nav class="nav">
+    <a href="#/home" data-nav="home">首页</a>
+    <a href="#/blog" data-nav="blog">笔记</a>
+    <a href="#/me" data-nav="me">我的</a>
+  </nav>
+</header>
+
+<main id="app"></main>
+
+<!-- 登录弹层 -->
+<div class="modal" id="loginModal" hidden>
+  <div class="modal-card">
+    <h3>登录巷里</h3>
+    <p class="hint">验证码会打印在后端控制台（IDEA 里搜「验证码」）</p>
+    <input id="loginPhone" type="tel" placeholder="手机号" maxlength="11" autocomplete="tel">
+    <div class="row">
+      <input id="loginCode" type="text" placeholder="6 位验证码" maxlength="6">
+      <button class="btn ghost" id="sendCodeBtn">发送验证码</button>
+    </div>
+    <div class="row">
+      <button class="btn primary block" id="doLoginBtn">登录</button>
+    </div>
+    <button class="btn text" id="closeLogin">取消</button>
+  </div>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script src="js/app.js?v=20261119-8"></script>
+</body>
+</html>

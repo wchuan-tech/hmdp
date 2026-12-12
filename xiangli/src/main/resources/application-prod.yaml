@@ -1,0 +1,13 @@
+# 生产环境配置覆盖（启动时加 --spring.profiles.active=prod 生效）
+#
+# 默认的 application.yaml 里 com.xiangli 是 debug，方便开发时看 SQL 与缓存命中；
+# 生产环境应收敛到 info：DEBUG 会同步写大量日志，既占磁盘也占 IO。
+#
+# 注意：在共享桌面上做过 A/B（各 3 轮、200 并发），debug 与 info 的中位数分别是
+# 3,363 与 3,336 QPS，差异落在噪声内 —— 说明本机环境的波动远大于日志级别的影响，
+# 日志级别应按「生产规范」来定，而不是按某次压测数字。
+
+logging:
+  level:
+    root: info
+    com.xiangli: info

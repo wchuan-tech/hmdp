@@ -1,0 +1,558 @@
+# AI 能力（助手对话 / 探店文案 / 评价摘要）
+
+> 三个场景：**右下角助手小窗对话**、**写笔记时生成草稿**、**把店铺评价汇总成优点/槽点**。
+> 走 OpenAI 兼容的 `/chat/completions` 协议，默认接 DeepSeek，换 OpenAI / 通义 / 本地
+> vLLM 只改 `base-url` 和 `model`。
+>
+> **没有 Key 也能跑**：接口自动降级为规则兜底，页面不会白屏。
+> Key 只从环境变量读取（`XIANGLI_AI_KEY`），不落配置文件、不进仓库、不返回给前端。
+
+---
+
+## 1. 接口
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `POST` | `/ai/chat` | 助手对话（多轮），可带当前店铺 id |
+| `POST` | `/ai/blog/draft` | 按店铺信息 + 关键词生成笔记草稿 |
+| `GET` | `/ai/shop/{id}/summary` | 评价摘要，`?refresh=true` 跳过缓存 |
+| `GET` | `/ai/status` | 只返回 `{mode: live\|demo, model}`，**不返回 Key** |
+
+**对话**
+
+```http
+POST /ai/chat
+Content-Type: application/json
+
+{"messages":[{"role":"user","content":"这家店人均多少？"}],"shopId":1}
+```
+
+```json
+{"success":true,"data":{
+  "reply":"临桂区评分最高的是这两家，并列 4.5 分：\n- 酷歌KTV(桂林临桂万达广场店)：人均 48 元\n- 红馆娱乐：人均 51 元",
+  "fallback":false,
+  "sources":["酷歌KTV(桂林临桂万达广场店)","红馆娱乐"],
+  "links":[
+    {"type":"shop","id":9,"name":"酷歌KTV(桂林临桂万达广场店)","url":"#/shop/9"},
+    {"type":"shop","id":12,"name":"红馆娱乐","url":"#/shop/12"}
+  ]
+}}
+```
+
+后端只取最近 10 条历史、每条截断 500 字，`role` 只接受 `user` / `assistant`
+（`system` 由服务端拼，前端传来的会被忽略）。`links` 是可点击跳转的实体，见 3.6。
+
+**生成草稿**
+
+```http
+POST /ai/blog/draft
+Content-Type: application/json
+
+{"shopId":1,"keywords":"适合带娃、人均不贵","style":"轻松"}
+```
+
+```json
+{"success":true,"data":{
+  "title":"湘城小院(临桂店)探店小记",
+  "content":"在桂林·临桂区逛到这家「湘城小院(临桂店)」，人均大概 67 元……",
+  "fallback":true,
+  "note":"未配置 AI Key，已用模板生成"
+}}
+```
+
+**评价摘要**
+
+```http
+GET /ai/shop/1/summary
+```
+
+```json
+{"success":true,"data":{
+  "summary":"共 4 条评价（未配置 AI Key，已按评价条数统计）",
+  "pros":["照片拍得真好看，求具体地址～"],
+  "cons":[],
+  "fallback":true,
+  "cached":false,
+  "commentCount":4
+}}
+```
+
+`fallback=true` 表示这次没走真实模型（没配 Key / 超时 / 返回格式异常），前端据此显示提示语而不是当成功展示。
+
+---
+
+## 2. 开启真实模型（Key 只走环境变量）
+
+```powershell
+# 必须在「启动应用的同一个 shell」里设置，JVM 启动时读取
+$env:XIANGLI_AI_KEY = 'sk-xxxx'
+mvn spring-boot:run
+```
+
+`application.yaml` 里写的是占位符，**仓库里没有任何真实 Key**：
+
+```yaml
+xiangli:
+  ai:
+    api-key: ${XIANGLI_AI_KEY:}
+```
+
+也可以放到仓库根目录的 `xiangli-amap-key.yaml`（已 gitignore）：
+
+```yaml
+xiangli:
+  ai:
+    api-key: sk-xxxx
+```
+
+三条约束：
+
+1. **不落盘到仓库**：`.gitignore` 已忽略 `xiangli-amap-key.yaml`；
+2. **不回显**：日志不打 Key，`/ai/status` 只返回 `mode` 和 `model`；
+3. **不经过前端**：浏览器只知道「在线 / 演示」，拿不到任何凭据。
+
+`application.yaml` 里的默认配置：
+
+```yaml
+xiangli:
+  ai:
+    enabled: true
+    base-url: https://api.deepseek.com
+    api-key: ${XIANGLI_AI_KEY:}
+    model: deepseek-chat
+    connect-timeout-millis: 5000
+    read-timeout-millis: 30000
+    summary-cache-seconds: 21600
+    comment-limit: 30
+    comment-max-chars: 120
+```
+
+换供应商只改两行：
+
+| 供应商 | base-url | model |
+|---|---|---|
+| DeepSeek | `https://api.deepseek.com` | `deepseek-chat` |
+| OpenAI | `https://api.openai.com/v1` | `gpt-4o-mini` |
+| 通义 | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-plus` |
+
+---
+
+## 3. 四条设计原则
+
+### 3.1 AI 是增强项，不能成为单点故障
+
+所有异常都在服务层吞掉并降级：
+
+```
+没有 Key        → 模板文案 / 评价统计
+调用超时 / 5xx  → 同上，日志 warn
+返回不是 JSON   → 尝试「首行标题 + 其余正文」解析，仍失败则模板
+```
+
+接口永远返回 HTTP 200 + `fallback=true`，前端不会因为模型挂了而白屏。
+
+> 这一点是 AI 功能最容易被忽略、但线上最致命的：**大模型是外部依赖，可用性远低于你自己的服务**。
+
+### 3.2 能缓存就缓存
+
+店铺评价变化很慢，按店缓存 6 小时（`ai:shop:summary:{shopId}`）。命中时返回 `cached=true`，延迟从秒级降到毫秒级，也省钱。
+
+缓存只存**成功结果**：兜底结果不写缓存，避免一次故障把错误内容固化 6 小时。
+
+### 3.3 上下文要克制
+
+- 只喂 `commentLimit=30` 条评价（按点赞数排序）
+- 每条截断到 `commentMaxChars=120` 字
+- 店铺信息只给必要字段（名称/商圈/人均/营业时间/评分）
+
+一次调用大约 1.5k token，成本和延迟都可控。喂全量评价既超上下文也没必要。
+
+### 3.4 Key 不进仓库
+
+配置里写 `${DEEPSEEK_API_KEY:${XIANGLI_AI_KEY:}}`，运行时用环境变量注入；本地放 `xiangli-amap-key.yaml` 并 gitignore。
+
+> 初始化脚本 `tools/run-with-ai-key.ps1` 会从 **User 作用域**读一次 Key 注入当前进程——
+> 因为本会话的进程环境是登录时固定的，之后新设的用户级变量不会自动出现在子进程里。
+> 脚本只打印长度，不打印内容。
+
+### 3.5 对话带库内检索（RAG-lite）
+
+**问题**：纯对话的助手只是个「嘴」，问「临桂区评分最高的 KTV 是哪家」它只能答
+「我没有实时数据」——因为模型看不到数据库。
+
+**做法**：调模型前先做一次检索，把结果塞进 system prompt。
+
+```
+用户问题
+  ↓ 抽取「区域 + 品类」两个要素（关键词表匹配，不做分词）
+  ↓ 有要素才查库：WHERE area LIKE ? AND (name LIKE ? OR type_id = ?)
+  ↓ 按 score DESC, comments DESC 取前 5
+  ↓ 拼成【数据检索结果】上下文
+  ↓ 连同对话历史发给模型，要求「优先依据检索结果回答」
+```
+
+三条规则写进了 system prompt：
+
+1. 有【数据检索结果】→ 必须据此回答，带上店名和评分；
+2. 写着「没有查到」→ 如实说没查到，建议换区域/关键词，**不许编造店名**；
+3. 没有检索结果（比如只问「有什么好吃的」）→ 按常识回答，不确定就说不确定。
+
+**多轮承接**：抽取「区域 + 品类」时会**回看最近 3 条用户发言**（`CONTEXT_WINDOW`）。
+因为用户第二轮常说「5 个人、人均 20」，主题还在上一句——只看最后一句就检索不到任何东西，
+回复里也就不会有可点的店铺链接了（这是最初踩过的坑）。
+
+代价是可能把过期话题带进来；真正的解法是让模型输出结构化查询（tool calling），
+这里先用一个窗口兜住，够用且可解释。
+
+**为什么不用向量检索**：本地生活的问题几乎都带「区域 + 品类」，SQL 过滤足够，
+而且**可解释**（能说清为什么推荐这几家）、**可控**（不会召回莫名其妙的结果）、
+零额外组件。真要做语义检索，再上 embedding + 向量库，属于下一步。
+
+**关键词表在哪**：`AiServiceImpl` 里的 `AREA_WORDS` / `KEYWORD_WORDS` / `TYPE_WORDS`，
+加词就能扩展；`TYPE_WORDS` 把品类词映射到 `tb_shop_type.id`，所以「KTV」这种
+店名里不一定出现的词也能查到。
+
+**返回值**：`ChatReply.sources` 带上本次参考的店铺名，`ChatReply.links` 带上可点击链接（见 3.6）。
+
+实测：
+
+| 问题 | 检索 | 回答 |
+|---|---|---|
+| 临桂区评分最高的 KTV 是哪家 | 5 家 | 列出酷歌 KTV、红馆娱乐，均 4.5 分 |
+| 临桂区有螺蛳粉店吗 | 1 家 | 柒点螺蛳粉，评分 4.5、人均 9 元 |
+| 临桂区评分最高的火锅店 | 0 家 | 如实说没查到，建议换关键词 |
+
+### 3.6 回复带可点击链接
+
+**目标**：助手提到某家店时，用户能直接点进去看详情，不用自己去搜。
+
+**关键取舍：链接不让模型生成。** 模型很容易编出不存在的 id 或错误的 URL，
+所以它只负责「说人话」，链接由后端按**这次检索到的真实记录**拼出来：
+
+```java
+links.add(new ChatLink("shop", shop.getId(), shop.getName(), "#/shop/" + shop.getId()));
+```
+
+`url` 用的是前端 hash 路由（与 `app.js` 的 `#/shop/{id}` 一致），点一下就是站内跳转，
+不需要整页刷新。
+
+**前端两种呈现**：
+
+1. **正文内联**：回复里出现的店名自动变成橙色下划线链接；
+2. **气泡下方**：一排「店名 ›」小胶囊，方便模型改写店名（比如只写“酷歌”）时也能点。
+
+实现上刻意**不用 innerHTML 拼接**，而是 `textContent` + `createTextNode` + `appendChild`：
+店名里有括号、`·` 甚至引号，走字符串替换很容易出现转义/XSS 问题。
+匹配时按店名长度倒序，避免「红馆」先匹配掉「红馆娱乐」的一部分。
+
+**交互**：点链接后小窗自动收起，直接落到店铺详情页；对话历史保留，再点开还能接着聊。
+
+**扩展**：`ChatLink.type` 已经预留，后面要加「笔记」「用户」只需再拼一种 url。
+
+---
+
+### 3.7 路由分流：简单回答 / 单 Agent / Plan-And-Execute
+
+**问题**：所有问题都走「一次模型调用」有两个毛病：
+
+- 寒暄也调用一次模型，浪费延迟和 token；
+- “规划一天行程”“对比两家店”这种复合问题，一次调用答不全，容易漏步骤。
+
+**做法**：请求进来先判路由，再走对应流程。
+
+| 路径 | 适用 | 行为 | 典型耗时 |
+|---|---|---|---|
+| `SIMPLE` | 寒暄、闲聊、当前店铺的直接问答 | 一次调用 | 0.6~1.6s |
+| `AGENT` | 需要查库（推荐、评分、营业时间、热门笔记） | 模型循环“思考 → 调工具 → 看结果” | 1~3s |
+| `PLAN_EXECUTE` | 规划、对比、多问句 | 先拆子任务，再逐步执行，最后汇总 | 3~5s |
+
+**判定用规则，不用模型分类**：分类本身要一次调用，简单问题等于多花钱；
+而且没配 Key 时模型分类直接失效。规则还能解释“为什么走这条路”，返回里带 `steps`。
+
+```java
+// AiIntentRouter
+int questions = 问号数量;
+if (questions >= 2 || 命中规划词) return PLAN_EXECUTE;   // 规划/安排/行程/攻略/对比/分别…
+if (命中查询词)                 return AGENT;           // 推荐/附近/评分/营业/优惠券…
+return SIMPLE;
+```
+
+前端也可以强制：`POST /ai/chat {"mode":"agent"}`，方便演示和排查。
+
+**Agent 循环**（`AgentLoopFlow`）用「让模型输出 JSON」而不是原生 function calling：
+
+```
+{"thought":"用户问营业时间，需要先确认是哪家店","action":"shopDetail","args":{"shopId":12}}
+{"thought":"已有足够信息","final":"给用户的回答"}
+```
+
+`thought` 是可选的：模型先写一句「为什么做这一步」，这句思考会写进过程记录，
+下一轮模型看得到自己刚才在想什么——轨迹才是连续的，而不是每轮从零开始。
+缺 `thought` 的旧格式依然可用。
+
+这样做的好处：换模型不用改工具注册、解析失败可以退化成“把原文当回答”、整条链路可测试。
+
+**四道保险**：
+
+| 保险 | 行为 |
+|---|---|
+| 最多调 4 次工具 | 超出后强制汇总，不再允许调工具 |
+| 25 秒总预算 | 超时带着已有结果收尾 |
+| **格式纠正（最多 1 次）** | 非 JSON / 缺 action 和 final / final 为空 / 重复调用同一工具时，回填纠正指令让它重来，不把错误输出当回答 |
+| 纠错用尽 | 仍按「把原文当回答」降级，不抛异常给用户 |
+
+**工具集**（`AiToolBox`，全部只读）：
+
+| 工具 | 参数 | 返回 |
+|---|---|---|
+| `searchShop` | `keyword` / `area` | 最多 5 家店（评分、人均、地址） |
+| `shopDetail` | `shopId` | 单店详情 |
+| `hotBlogs` | — | 热门笔记 + 所属店铺 |
+
+工具同时返回「给模型看的文本」和「命中的店铺实体」，后者用来生成可点击链接——
+和 3.6 的原则一致：**链接永远来自真实记录，不让模型拼。**
+
+`thought` 只进执行轨迹（`steps` 文案与过程记录），**不进给用户看的回复**，也不单独占一条 step——
+前端按 `steps.length` 显示「（N 步）」，多记一条会虚增步数。
+
+**Plan-And-Execute**（`PlanExecuteFlow`）：
+
+```
+规划：{"steps":["中午吃什么","下午去哪","晚上吃什么"]}
+执行：逐个跑，每一步能看到前面几步的结果
+汇总：合成一段自然回答，不罗列编号
+```
+
+规划输出解析失败时返回 `null`，上层自动退回简单流程，不会让用户看到报错。
+
+**实测**（DeepSeek，真实 Key）：
+
+| 输入 | 路由 | 耗时 | 轨迹 |
+|---|---|---:|---|
+| 你好 | SIMPLE | 0.6s | 无 |
+| 推荐临桂区评分高的店 | AGENT | 0.9s | 上下文已够，直接回答 |
+| 最近最火的探店笔记有哪些 | AGENT | 3.0s | 调用 `hotBlogs` → 5 家店链接 |
+| 临桂一日游怎么安排？中午吃什么？ | PLAN_EXECUTE | 4.9s | 拆 3 步 → 逐个执行 → 汇总 |
+| 帮我对比一下两家店 | PLAN_EXECUTE | 3.8s | 命中规划词「对比」 |
+| 这家店营业时间是几点 | AGENT | 1.1s | 命中查询词「营业」 |
+
+---
+### 3.8 舱壁隔离：AI 慢调用不能拖垮全站
+
+**问题**：一次 AI 对话 0.6~5 秒，Tomcat 只有 500 个工作线程。
+几十个并发 AI 请求就能把线程池占满，店铺、订单这些核心接口跟着排队——
+**一个功能拖垮全站**。
+
+**做法**：给 AI 调用加一道「舱壁」（Semaphore），拿到许可才允许调用模型，拿不到立刻降级。
+
+```java
+// AiServiceImpl.chat
+if (!aiBulkhead.tryAcquire()) {
+    return new ChatReply(BUSY_REPLY, true, ..., "舱壁已满（2/2），直接降级");
+}
+try {
+    ...
+} finally {
+    aiBulkhead.release();
+}
+```
+
+三个关键选择：
+
+| 选择 | 原因 |
+|---|---|
+| **快速失败，不排队** | 排队会占着 Tomcat 线程，RT 越拖越长；立刻返回反而用户体验更好 |
+| **默认 16 个许可** | 16 × 5 秒 = 80 线程秒，只占 500 线程的 3% |
+| **只包 chat，不包草稿/摘要** | 摘要走缓存、草稿是低频操作，不构成风险 |
+
+**配置**：
+
+```yaml
+xiangli:
+  ai:
+    bulkhead:
+      max-concurrent: 16   # 同时调用模型的上限
+      wait-millis: 0       # 0 = 立即拒绝；>0 表示最多等这么久
+```
+
+**降级时的返回**：`fallback=true`，文案是「现在问的人有点多，我先歇口气～」。
+前端已有的降级展示逻辑直接复用，不需要改。
+
+**指标**（`/actuator/metrics` 可查）：
+
+| 指标 | 含义 |
+|---|---|
+| `xiangli.ai.inflight` | 当前正在调用模型的请求数 |
+| `xiangli.ai.rejected` | 因舱壁满被拒绝的累计次数 |
+
+**实测**（把 `max-concurrent` 临时调成 2 便于触发）：
+
+| 场景 | 结果 |
+|---|---|
+| 10 个并发 Plan 请求 | 2 个真实调用、**8 个立即降级**，总耗时 6.5s |
+| 舱壁占满时的第 3 个请求 | **6 ms** 返回降级文案 |
+| 舱壁占满时打 `/shop/1` | **12 ms**，200，完全不受影响 |
+| 释放许可后再请求 | 835 ms，恢复正常 |
+
+对照组才是重点：**不加舱壁时，这 10 个请求会同时占住 10 个线程各 5 秒**，
+而现在最多只占 2 个（生产是 16 个）。
+
+---
+## 4. 代码结构
+
+```
+com.xiangli.modules.ai
+├── AiProperties        # xiangli.ai.* 配置，usable() 判断是否具备真实调用能力
+├── AiClient            # 基于 Spring AI ChatClient，只负责取 content
+├── AiException         # 带 code 的异常（MISSING_KEY / NO_MODEL / HTTP_ERROR / BAD_RESPONSE）
+├── AiHealthIndicator   # /actuator/health 里的 ai 组件（不调用模型，只报配置形态）
+├── AiBulkhead          # 舱壁：限制同时调用模型的请求数，满则快速降级
+├── router/
+│   ├── AiRoute         # SIMPLE / AGENT / PLAN_EXECUTE
+│   └── AiIntentRouter  # 规则判定 + 前端 mode 覆盖
+├── agent/
+│   ├── AgentLoopFlow   # 单 Agent 循环（ReAct，JSON 协议）
+│   ├── PlanExecuteFlow # 先规划、再执行、最后汇总
+│   ├── AiToolBox       # 只读工具：searchShop / shopDetail / hotBlogs
+│   ├── AgentJson       # 从模型输出里抠 JSON
+│   └── FlowResult      # 回答 + 执行轨迹 + 触达的店铺
+└── dto/
+    ├── BlogDraftRequest / BlogDraft
+    ├── ShopAiSummary
+    └── ChatMessage / ChatRequest / ChatReply / ChatLink
+
+com.xiangli.modules.ai.service
+├── IAiService
+└── impl/AiServiceImpl  # 检索、路由分发、提示词、解析、降级、缓存
+
+com.xiangli.modules.ai.controller.AiController
+```
+
+和 `AmapPlaceClient` 的分工保持一致：**Client 只管发请求，重试/降级/缓存由 Service 决定**。
+
+### 4.1 为什么用 Spring AI，以及升级代价
+
+最初是手写的 `RestClient` + OpenAI 兼容协议，只依赖 `spring-boot-starter-web`；
+后来换成了 Spring AI 的 `ChatClient`：
+
+```java
+String content = chatClient.prompt()
+        .messages(promptMessages)   // SystemMessage / UserMessage / AssistantMessage
+        .call()
+        .content();
+```
+
+`AiClient` 的对外方法签名没变（`chat` / `chatMessages`），所以 `AiServiceImpl` 一行都没改——
+这就是当初把模型调用收敛在一层里的价值。
+
+**代价是要动底座**：
+
+| 组件 | 迁移前 | 迁移后 | 说明 |
+|---|---|---|---|
+| Spring Boot | 3.2.5 | **3.5.16** | Spring AI 1.1.x 要求 Boot 3.5 |
+| Spring AI | — | **1.1.8** | `spring-ai-starter-model-openai` + BOM |
+| MyBatis-Plus | 3.5.5 | **3.5.8** | 3.5.9+ 把 `IService`/`ServiceImpl` 挪到了 `mybatis-plus-spring` 包下，要改二十几个 import；3.5.8 是最后一个「包路径不变」的版本 |
+
+配置也从 `xiangli.ai.*` 多了一份 `spring.ai.openai.*`（key、base-url、model 在这里），
+两个都指向同一个环境变量：
+
+```yaml
+spring:
+  ai:
+    openai:
+      api-key: ${DEEPSEEK_API_KEY:sk-not-configured}   # 占位值只为让自动配置能启动
+      base-url: https://api.deepseek.com
+      chat:
+        options: { model: deepseek-chat, temperature: 0.7 }
+```
+
+> 占位 key 不会被发出去：业务层先用 `AiProperties.usable()` 判断，没配 Key 直接走兜底。
+
+---
+
+## 5. 前端入口
+
+| 位置 | 交互 |
+|---|---|
+| **右下角悬浮球「AI」** | 点开后是小窗聊天面板，可连续提问 |
+| 写笔记页 `#/blog/new/{shopId}` | 「AI 关键词」输入框 + 「AI 帮我写」按钮，生成后填入标题/正文，可继续修改 |
+| 店铺详情页 | 「AI 点评摘要」卡片，点「生成」才请求（懒加载），避免每次进店都打模型 |
+
+全部**按需触发**，不是自动调用——自动调用会让每次页面浏览都产生一次模型费用。
+
+### 5.1 助手小窗
+
+```
+右下角悬浮球 (52×52)
+  └─ 点击 → 320×420 面板
+       ├─ 头部：巷里助手 + 状态徽标（在线 / 演示）+ 收起
+       ├─ 消息区：用户消息右对齐橙色气泡，助手左对齐白色气泡
+       └─ 输入框 + 发送（Enter 发送，Shift+Enter 换行）
+```
+
+实现要点：
+
+- **纯 DOM 追加**，不依赖框架：`initAiWidget()` 在启动时创建悬浮球和面板，路由切换不会重建；
+- **对话历史在内存里**（`aiHistory`），只传最近 10 条给后端；
+- **自动带上下文**：`aiCurrentShopId()` 从 `location.hash` 解析 `#/shop/{id}`，在店铺页提问时后端会把店铺名/人均/营业时间拼进 system prompt；
+- **状态徽标**：`GET /ai/status` 只告诉你「在线 / 演示」，拿不到任何凭据；
+- **失败不白屏**：请求异常时气泡里显示错误文本，按钮恢复可用。
+
+样式在 `css/style.css` 的「AI 助手小窗」段，移动端媒体查询下面板变为左右各留 12px、高度 62vh。
+
+---
+
+## 6. 边界与未做
+
+| 项 | 现状 | 说明 |
+|---|---|---|
+| 防刷 | 未做 | 生产应加「每用户每分钟 N 次」的 Redis 计数限流，否则会被刷爆额度 |
+| 流式输出 | 未做 | 现在等完整响应；体验上流式更好，但要改 SSE |
+| 提示词注入 | 部分防护 | 用户关键词直接拼进 prompt，生产应做长度/字符过滤 |
+| 结果审核 | 未做 | 生成内容直接填进表单，用户可改；如果要自动发布必须过内容审核 |
+| 多轮对话 | ✅ 已支持 | 小窗对话带最近 10 条历史，上下文由后端拼 system |
+
+---
+
+## 7. 验证
+
+```powershell
+# 1. 无 Key 时的降级（应返回 fallback=true）
+curl -X POST http://127.0.0.1:8082/ai/blog/draft `
+  -H "Content-Type: application/json" `
+  -d '{"shopId":1,"keywords":"适合带娃"}'
+
+curl http://127.0.0.1:8082/ai/shop/1/summary
+curl http://127.0.0.1:8082/ai/status
+
+# 2. 对话（同样在演示模式下返回指路话术）
+curl -X POST http://127.0.0.1:8082/ai/chat `
+  -H "Content-Type: application/json" `
+  -d '{"messages":[{"role":"user","content":"这家店人均多少？"}],"shopId":1}'
+
+# 3. 配上 Key 后重启，同样请求 fallback 应为 false，reply 由模型生成
+$env:XIANGLI_AI_KEY = 'sk-xxxx'
+mvn spring-boot:run
+
+# 4. 缓存生效：第二次请求 cached=true（仅真实生成的结果会被缓存）
+curl "http://127.0.0.1:8082/ai/shop/1/summary?refresh=true"
+curl "http://127.0.0.1:8082/ai/shop/1/summary"
+```
+
+> 端口用 8082：本机 8081 被 Docker/WSL 的 Keycloak 占用。
+
+---
+
+## 8. 面试怎么讲
+
+> “AI 功能本身不难，难的是怎么让它不拖累主链路。
+>
+> 我把它当外部依赖处理：没配 Key、超时、模型返回格式不对，全部降级成模板或统计结果，
+> 用 `fallback` 字段告诉前端，页面永远有内容。摘要结果按店缓存 6 小时，但只缓存成功结果——
+> 否则一次故障会把错误内容固化。上下文也只喂 30 条评价、每条截断 120 字，控制成本和延迟。
+>
+> 还有一个细节：前端是点击才调用，不是进页面就调，不然每次浏览都是一次模型费用。
+>
+> 助手小窗是最能体现设计取舍的地方：它是一个覆盖在页面上的独立组件，路由切换不重建；
+> 对话历史在内存里，只带最近 10 条；在店铺页提问会自动把店铺上下文拼进 system prompt，
+> 所以用户不用重复说‘我在看哪家店’。”

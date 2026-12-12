@@ -1,0 +1,47 @@
+{
+  "status": "1",
+  "info": "OK",
+  "count": "4",
+  "pois": [
+    {
+      "name": "椿记烧鹅（象山店）",
+      "type_id": 1,
+      "address": "中山中路 12 号",
+      "adname": "象山区",
+      "location": "110.290123,25.273456",
+      "biz_ext": { "rating": "4.6", "cost": "88.00" },
+      "business": { "opentime": "10:00-21:30" },
+      "photos": []
+    },
+    {
+      "name": "漓江啤酒鱼（七星店）",
+      "type_id": 1,
+      "address": "七星路 88 号",
+      "adname": "七星区",
+      "location": "110.318765,25.254321",
+      "biz_ext": { "rating": "4.4", "cost": "76.00" },
+      "business": { "opentime": "11:00-22:00" },
+      "photos": []
+    },
+    {
+      "name": "星光量贩 KTV",
+      "type_id": 2,
+      "address": "解放东路 6 号 3 层",
+      "adname": "秀峰区",
+      "location": "110.295678,25.279012",
+      "biz_ext": { "rating": "4.2", "cost": "58.00" },
+      "business": { "opentime": "12:00-02:00" },
+      "photos": []
+    },
+    {
+      "name": "山水足道养生馆",
+      "type_id": 5,
+      "address": "西城路 25 号",
+      "adname": "叠彩区",
+      "location": "110.283456,25.291234",
+      "biz_ext": { "rating": "4.7", "cost": "128.00" },
+      "business": { "opentime": "10:00-23:30" },
+      "photos": []
+    }
+  ]
+}

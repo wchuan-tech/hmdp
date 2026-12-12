@@ -1,0 +1,24 @@
+# 集成测试专用配置：独立数据库 + 真实 Redis
+#
+# 数据库：xiangli_test（不存在时由 createDatabaseIfNotExist 自动建，Flyway 建表）
+# Redis ：复用本机实例，测试数据用固定 id（990001），结束后清理，不与开发数据冲突
+spring:
+  datasource:
+    url: jdbc:mysql://127.0.0.1:3306/xiangli_test?createDatabaseIfNotExist=true&useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true
+    username: root
+    password: root
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+    baseline-version: 1
+  data:
+    redis:
+      host: 127.0.0.1
+      port: 6379
+
+# 测试时不关心业务日志，压到 warn 让输出干净
+logging:
+  level:
+    root: warn
+    com.xiangli: warn
+    org.springframework: warn

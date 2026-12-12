@@ -1,0 +1,30 @@
+# 本地高德 Key，勿提交
+xiangli-amap-key.yaml
+
+# Docker Compose 本地变量（含密钥）
+.env
+
+# 同步/重构前的数据库备份与源码快照
+temp/
+_backup-*/
+
+# 构建产物
+target/
+*.class
+
+# IDE
+.idea/workspace.xml
+.idea/checkstyle-idea.xml
+
+# 日志
+*.log
+nginx-1.18.0/logs/
+
+# 压测产物（报告、看板、临时输出）
+jmeter/report/
+jmeter/dashboard/
+jstat.txt
+threads.txt
+ts-*.txt
+api.txt
+Synchronizing Timer.jmx

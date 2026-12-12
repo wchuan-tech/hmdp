@@ -1,0 +1,83 @@
+package com.xiangli.modules.ai;
+
+import cn.hutool.core.util.StrUtil;
+import lombok.Data;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.stereotype.Component;
+
+/**
+ * AI 能力配置，对应 application.yaml 里的 {@code xiangli.ai.*}。
+ * <p>
+ * 走的是 OpenAI 兼容的 /chat/completions 协议：默认指向 DeepSeek，
+ * 换成 OpenAI / 通义 / 本地 vLLM 只需要改 base-url 和 model。
+ * <p>
+ * Key 不要写进仓库：配置里写 {@code ${XIANGLI_AI_KEY:}}，运行时用环境变量注入。
+ * 没有 Key 时不会报错，接口退化为「规则兜底」结果，保证演示环境可用。
+ */
+@Data
+@Component
+@ConfigurationProperties(prefix = "xiangli.ai")
+public class AiProperties {
+
+    /** 总开关，关掉后所有 AI 接口直接走兜底 */
+    private boolean enabled = true;
+
+    /** OpenAI 兼容的接口根地址，例如 https://api.deepseek.com */
+    private String baseUrl = "https://api.deepseek.com";
+
+    /** API Key，为空时视为未启用（走兜底） */
+    private String apiKey = "";
+
+    /** 模型名，例如 deepseek-chat、gpt-4o-mini */
+    private String model = "deepseek-chat";
+
+    /** 建连超时 */
+    private int connectTimeoutMillis = 5000;
+
+    /** 读超时；大模型首字节可能慢，给足 30 秒 */
+    private int readTimeoutMillis = 30000;
+
+    /** 店铺评价摘要的缓存时间（秒），默认 6 小时 */
+    private int summaryCacheSeconds = 21600;
+
+    /** 生成摘要时最多喂多少条评价，太多会超上下文也没必要 */
+    private int commentLimit = 30;
+
+    /** 单条评价截断长度，避免一条长评把上下文占满 */
+    private int commentMaxChars = 120;
+
+    /** 单 Agent 循环最多调用几次工具 */
+    private int agentMaxSteps = 4;
+
+    /** Plan-And-Execute 最多拆几个子任务 */
+    private int planMaxSteps = 5;
+
+    /** 模型输出格式不对时最多纠正几次（不计入工具调用次数） */
+    private int agentMaxRetries = 1;
+
+    /** 复杂流程的总耗时预算（毫秒），超了就带着已有结果收尾 */
+    private int agentTimeoutMillis = 25000;
+
+    /** 舱壁：限制同时进行的 AI 调用，防止慢调用占满 Tomcat 线程 */
+    private Bulkhead bulkhead = new Bulkhead();
+
+    /** AI 舱壁配置，对应 {@code xiangli.ai.bulkhead.*} */
+    @Data
+    public static class Bulkhead {
+
+        /** 最多允许多少个 AI 请求同时调用模型 */
+        private int maxConcurrent = 16;
+
+        /** 拿不到许可时最多等多久（毫秒）；0 = 立即降级，不排队 */
+        private long waitMillis = 0;
+    }
+
+    /**
+     * 是否具备真实调用能力。
+     * <p>
+     * 关掉开关或没配 Key 都返回 false，业务层据此走兜底逻辑而不是抛异常。
+     */
+    public boolean usable() {
+        return enabled && StrUtil.isNotBlank(apiKey);
+    }
+}

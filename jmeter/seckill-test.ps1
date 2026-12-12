@@ -13,7 +13,7 @@
 # 注意：每成功一单都会真实扣 Redis 库存并异步落库，测完请对账。
 
 param(
-    [string]$Csv = "C:\develop\Git\Reposity\hmdp\hm-dianping\target\tokens.csv",
+    [string]$Csv = "C:\develop\Git\Reposity\xiangli\xiangli\target\tokens.csv",
     [long]$VoucherId = 14,
     [int]$Threads = 500,
     [string]$BaseUrl = "http://127.0.0.1:8081",
@@ -60,7 +60,7 @@ function ConvertFrom-RedisReply {
 # ---------------- 读取 token ----------------
 if (-not (Test-Path $Csv)) {
     Write-Host "找不到 token 文件：$Csv" -ForegroundColor Red
-    Write-Host "先跑一次 HmDianPingApplicationTests#prepareSeckillUsers 生成。" -ForegroundColor Yellow
+    Write-Host "先跑一次 XiangliApplicationTests#prepareSeckillUsers 生成。" -ForegroundColor Yellow
     exit 1
 }
 

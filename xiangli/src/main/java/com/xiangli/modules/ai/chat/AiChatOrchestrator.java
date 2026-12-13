@@ -18,6 +18,7 @@ import com.xiangli.modules.ai.router.AiRoute;
 import com.xiangli.modules.shop.entity.Shop;
 import com.xiangli.modules.shop.service.IShopService;
 import jakarta.annotation.Resource;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
@@ -35,6 +36,7 @@ import java.util.stream.Collectors;
  */
 @Slf4j
 @Component
+@RequiredArgsConstructor
 public class AiChatOrchestrator {
 
     private static final String GREETING = "你好，我是巷里的探店助手。可以问我现在看的这家店值不值得去，"
@@ -53,18 +55,18 @@ public class AiChatOrchestrator {
 
     private static final String ERROR_REPLY = "我这会儿有点忙，稍后再试试？也可以先看看店铺详情里的「AI 点评摘要」。";
 
-    @Resource private AiProperties aiProperties;
-    @Resource private AiClient aiClient;
-    @Resource private IShopService shopService;
-    @Resource private AiIntentRouter intentRouter;
-    @Resource private AgentLoopFlow agentLoopFlow;
-    @Resource private PlanExecuteFlow planExecuteFlow;
-    @Resource private AiBulkhead aiBulkhead;
-    @Resource private AiChatMemory aiChatMemory;
-    @Resource private AiConversationSupport conversation;
-    @Resource private AiRetrievalService retrieval;
-    @Resource private AiPromptFactory promptFactory;
-    @Resource private AiReplyAssembler assembler;
+    private final AiProperties aiProperties;
+    private final AiClient aiClient;
+    private final IShopService shopService;
+    private final AiIntentRouter intentRouter;
+    private final AgentLoopFlow agentLoopFlow;
+    private final PlanExecuteFlow planExecuteFlow;
+    private final AiBulkhead aiBulkhead;
+    private final AiChatMemory aiChatMemory;
+    private final AiConversationSupport conversation;
+    private final AiRetrievalService retrieval;
+    private final AiPromptFactory promptFactory;
+    private final AiReplyAssembler assembler;
 
     public ChatReply chat(List<ChatMessage> messages, Long shopId, String mode, String rawConversationId) {
         List<ChatMessage> safe = conversation.sanitize(messages);

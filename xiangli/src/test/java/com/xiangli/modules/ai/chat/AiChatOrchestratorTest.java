@@ -1,11 +1,19 @@
 package com.xiangli.modules.ai.chat;
 
+import com.xiangli.modules.ai.AiBulkhead;
+import com.xiangli.modules.ai.AiClient;
+import com.xiangli.modules.ai.AiProperties;
+import com.xiangli.modules.ai.agent.AgentLoopFlow;
+import com.xiangli.modules.ai.agent.PlanExecuteFlow;
 import com.xiangli.modules.ai.dto.ChatReply;
 import com.xiangli.modules.ai.memory.AiChatMemory;
+import com.xiangli.modules.ai.prompt.AiPromptFactory;
+import com.xiangli.modules.ai.retrieval.AiRetrievalService;
+import com.xiangli.modules.ai.router.AiIntentRouter;
+import com.xiangli.modules.shop.service.IShopService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
 
@@ -30,8 +38,12 @@ class AiChatOrchestratorTest {
     @BeforeEach
     void setUp() {
         chatMemory = mock(AiChatMemory.class);
-        orchestrator = new AiChatOrchestrator();
-        ReflectionTestUtils.setField(orchestrator, "aiChatMemory", chatMemory);
+        // 构造注入：只有 remember 用到 chatMemory，其余协作者给 mock 即可
+        orchestrator = new AiChatOrchestrator(
+                mock(AiProperties.class), mock(AiClient.class), mock(IShopService.class),
+                mock(AiIntentRouter.class), mock(AgentLoopFlow.class), mock(PlanExecuteFlow.class),
+                mock(AiBulkhead.class), chatMemory, mock(AiConversationSupport.class),
+                mock(AiRetrievalService.class), mock(AiPromptFactory.class), mock(AiReplyAssembler.class));
     }
 
     @Test

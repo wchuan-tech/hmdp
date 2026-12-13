@@ -77,6 +77,8 @@ mvn -q test
 |---|---|---:|---:|
 | 只跑单元 | `mvn -q "-Dtest=!XiangliApplicationTests,!OrderStateMachineTest,!AiChatFallbackSmokeTest" test` | 51 | 11.6s |
 | 只跑集成 | `mvn -q "-Dtest=OrderStateMachineTest,AiChatFallbackSmokeTest" test` | 11 | 24.1s |
+
+> 上面两行是引入 Testcontainers **之前**的测量；容器化集成测试见第 8 节，两者不冲突但别混着引用。
 | 打包 | `mvn -q -DskipTests package` | — | 产出 69.9 MB jar |
 
 集成测试单独跑几乎和全量一样慢——时间都花在启动 Spring 上下文与建连上，不在断言上。
@@ -121,7 +123,7 @@ AI 模块按包拆分（下表是阶段 4 拆分**前**的测量，类被拆开�
 | 全部工具类（`RegexUtils`、`PasswordEncoder` 等） | 非本次改动范围 | 后续按需 |
 
 **结论**：覆盖率数字不高，但**改动集中的 AI 链路覆盖是有的**——router 97.7%、memory 90.5%，
-agent 编排 + 钩子有 16 个用例。全项目 31.6% 主要被大量未测试的 CRUD/配置类拉低。
+agent 编排 + 钩子有 16 个用例。全项目 34.1% 主要被大量未测试的 CRUD/配置类拉低。
 
 ---
 
@@ -204,7 +206,7 @@ mvn test -Pintegration # 只跑 @Tag("integration")，需要 Docker
 > `TESTCONTAINERS_RYUK_DISABLED=true`，并由测试在 JVM 退出时自己 `stop()` 容器。
 > 代价是异常退出（kill -9）可能留下容器，需要手动 `docker rm -f`。
 
-### 8.2 五个场景与实测耗时
+### 8.2 场景与实测耗时（6 个用例 = 5 个场景 + 1 个正向对照）
 
 | # | 测试 | 断言 | 耗时（3 轮） |
 |---|---|---|---|
@@ -214,11 +216,11 @@ mvn test -Pintegration # 只跑 @Tag("integration")，需要 Docker
 | 4 | 缓存穿透 | 不存在的 shopId 查两次：DB 只查 1 次、空值缓存为 `""`、TTL > 0 | 28.95 / 32.49 / 32.08s（含上下文启动） |
 | 5 | 支付与取消竞态 | 5 轮并发：只出现一个终态；余额与库存各只动一次；Redis 与 DB 库存一致 | 0.82 / 0.93 / 0.96s |
 
-总耗时：53.3s / 46.2s / 50.3s（三轮）。
+总耗时：53.3s / 46.2s / 50.3s（三轮，均为 6 个用例时测）。
 
 ### 8.3 稳定性与 flaky 判断
 
-- 三个轮次 6 个用例全部通过，**未观察到 flaky**。
+- 三个轮次 6 个用例全部通过（当时 6 个；补消费者用例后为 9 个），**未观察到 flaky**。
 - 耗时大头是 `CachePenetrationIntegrationTest`（首个类，承担 Spring 上下文与容器启动约 25s），
   不是用例本身慢。
 - 秒杀测试用轮询等待消费者落库（最长 60s），不是固定 `sleep`；竞态测试跑 5 轮以覆盖两种胜者。

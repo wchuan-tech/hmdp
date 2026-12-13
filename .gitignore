@@ -34,3 +34,7 @@ data/
 
 # 店铺/笔记图片：部署时从对象存储或备份恢复，不进仓库
 nginx-1.18.0/html/xiangli/imgs/
+
+# E2E：Playwright 依赖与本地产物
+tools/e2e/node_modules/
+tools/e2e/artifacts/

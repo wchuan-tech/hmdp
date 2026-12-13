@@ -294,7 +294,7 @@
   }
 
   /* ---------------- 首页 ---------------- */
-  var homeState = { typeId: 0, name: '', lastId: null };
+  var homeState = { typeId: 0, name: '', lastId: null, items: [], size: 5, hasMore: true, loading: false };
 
   function renderHome() {
     loading();
@@ -337,57 +337,51 @@
     }).catch(function (e) { empty('加载分类失败：' + e.message); });
   }
 
-  function loadShops(append) {
+  var homePager = createPagedList({
+    state: homeState, buttonId: 'moreBtn',
+    fetch: function (s) {
+      var cursor = s.lastId ? '&lastId=' + s.lastId : '';
+      return api.get(s.name
+        ? '/shop/of/name?name=' + encodeURIComponent(s.name) + '&size=' + s.size + cursor
+        : '/shop/of/type?typeId=' + s.typeId + '&size=' + s.size + cursor);
+    },
+    render: function (list, append) { paintShops(list, append); },
+    onError: function (e) {
+      var box = $('#shopList');
+      if (box) box.innerHTML = '<div class="empty">加载失败：' + esc(e.message) + '</div>';
+    }
+  });
+
+  function paintShops(list, append) {
     var box = $('#shopList');
     if (!box) return;
-    var PAGE = 5;
-    var cursor = homeState.lastId ? '&lastId=' + homeState.lastId : '';
-    var path = homeState.name
-      ? '/shop/of/name?name=' + encodeURIComponent(homeState.name) + '&size=' + PAGE + cursor
-      : '/shop/of/type?typeId=' + homeState.typeId + '&size=' + PAGE + cursor;
-
-    api.get(path).then(function (list) {
-      var html = (list || []).map(function (s) {
-        return '<a class="shop" href="#/shop/' + s.id + '">' +
-          '<img class="shop-img" src="' + esc(firstImg(s.images)) + '" alt="" data-cover="' + coverSlug(s.typeId) + '" onerror="imgFallback(this)">' +
-          '<div class="shop-main">' +
-            '<div class="shop-name">' + esc(s.name) + '</div>' +
-            '<div class="shop-meta">' +
-              '<span class="score">' + (s.score ? (s.score / 10).toFixed(1) : '-') + '分</span>' +
-              '<span>¥' + yuan(s.avgPrice) + '/人</span>' +
-              '<span>已售 ' + (s.sold || 0) + '</span>' +
-            '</div>' +
-            '<div class="shop-meta" style="margin-top:6px">' +
-              '<span>' + esc(s.area || '') + '</span>' +
-              '<span>' + esc(s.openHours || '') + '</span>' +
-            '</div>' +
+    var html = (list || []).map(function (s) {
+      return '<a class="shop" href="#/shop/' + s.id + '">' +
+        '<img class="shop-img" src="' + esc(firstImg(s.images)) + '" alt="" data-cover="' + coverSlug(s.typeId) + '" onerror="imgFallback(this)">' +
+        '<div class="shop-main">' +
+          '<div class="shop-name">' + esc(s.name) + '</div>' +
+          '<div class="shop-meta">' +
+            '<span class="score">' + (s.score ? (s.score / 10).toFixed(1) : '-') + '分</span>' +
+            '<span>¥' + yuan(s.avgPrice) + '/人</span>' +
+            '<span>已售 ' + (s.sold || 0) + '</span>' +
           '</div>' +
-        '</a>';
-      }).join('') || '<div class="empty">这一带还没有店铺</div>';
+          '<div class="shop-meta" style="margin-top:6px">' +
+            '<span>' + esc(s.area || '') + '</span>' +
+            '<span>' + esc(s.openHours || '') + '</span>' +
+          '</div>' +
+        '</div>' +
+      '</a>';
+    }).join('') || '<div class="empty">这一带还没有店铺</div>';
 
-      var oldBtn = document.getElementById('moreBtn');
-      if (oldBtn) oldBtn.remove();
-
-      if (append) { box.insertAdjacentHTML('beforeend', html); }
-      else { box.innerHTML = html; }
-
-      // 记住最后一条的 id 作为下一页游标；满页就认为还有下一页
-      if ((list || []).length) {
-        homeState.lastId = list[list.length - 1].id;
-      }
-      if ((list || []).length >= PAGE) {
-        var btn = document.createElement('button');
-        btn.id = 'moreBtn';
-        btn.className = 'btn block';
-        btn.textContent = '加载更多';
-        btn.style.margin = '14px 0';
-        btn.onclick = function () { loadShops(true); };
-        box.appendChild(btn);
-      }
-    }).catch(function (e) {
-      box.innerHTML = '<div class="empty">加载失败：' + esc(e.message) + '</div>';
+    if (append) box.insertAdjacentHTML('beforeend', html); else box.innerHTML = html;
+    moreButton(box, {
+      id: 'moreBtn', text: '加载更多', margin: '14px 0',
+      visible: function () { return homeState.hasMore; },
+      onClick: function () { homePager.loadMore(); }
     });
   }
+
+  function loadShops(append) { return homePager.load(!!append); }
 
   /* ---------------- 店铺详情 ---------------- */
   function renderShop(id) {
@@ -522,55 +516,75 @@
     bindCommentLikeButtons(box);
   }
 
-  var shopCommentState = { shopId: null, items: [], lastId: null, size: 20, hasMore: false };
+  var shopCommentState = { shopId: null, items: [], lastId: null, size: 20, hasMore: false, loading: false };
 
   function lastItemId(list) {
     list = list || [];
     return list.length ? list[list.length - 1].id : null;
   }
 
+  /** 通用游标分页：统一 lastId / hasMore / 追加 / 按钮文案；渲染交给调用方 */
+  function createPagedList(opts) {
+    var state = opts.state;
+    function load(append) {
+      if (state.loading) return Promise.resolve();
+      state.loading = true;
+      var btn = opts.buttonId ? document.getElementById(opts.buttonId) : null;
+      if (btn) btn.textContent = '加载中…';
+      return opts.fetch(state).then(function (list) {
+        list = list || [];
+        state.hasMore = list.length >= state.size;
+        state.items = append ? state.items.concat(list) : list;
+        if (list.length) state.lastId = opts.cursor ? opts.cursor(list) : list[list.length - 1].id;
+        opts.render(list, append, state);
+      }).catch(function (e) { opts.onError(e); }).then(function () { state.loading = false; });
+    }
+    function loadMore() {
+      if (state.hasMore && state.lastId && !state.loading) load(true);
+    }
+    return { load: load, loadMore: loadMore };
+  }
+
+  /** 「加载更多」按钮：先移除旧的再按需追加，避免重复与残留 */
+  function moreButton(box, opts) {
+    var old = document.getElementById(opts.id);
+    if (old) old.remove();
+    if (!box || !opts.visible()) return;
+    var btn = document.createElement('button');
+    btn.id = opts.id; btn.className = 'btn block';
+    btn.textContent = opts.text; btn.style.margin = opts.margin;
+    btn.onclick = opts.onClick;
+    box.appendChild(btn);
+  }
+
+  var shopCommentPager = createPagedList({
+    state: shopCommentState, buttonId: 'moreShopComments',
+    fetch: function (s) {
+      return api.get('/shop-comments/of/shop/' + s.shopId + '?size=' + s.size + '&lastId=' + s.lastId);
+    },
+    render: function () { paintShopComments(); },
+    onError: function (e) { toast(e.message); }
+  });
+
   function initShopComments(shopId, firstPage) {
-    shopCommentState = {
-      shopId: shopId,
-      items: firstPage || [],
-      lastId: lastItemId(firstPage),
-      size: 20,
-      hasMore: (firstPage || []).length >= 20
-    };
+    shopCommentState.shopId = shopId;
+    shopCommentState.items = firstPage || [];
+    shopCommentState.lastId = lastItemId(firstPage);
+    shopCommentState.size = 20;
+    shopCommentState.hasMore = (firstPage || []).length >= 20;
+    shopCommentState.loading = false;
     paintShopComments();
   }
 
   function paintShopComments() {
     renderShopComments(shopCommentState.items, shopCommentState.shopId);
-
-    var box = $('#shopCommentList');
-    var old = document.getElementById('moreShopComments');
-    if (old) old.remove();
-    if (!box || !shopCommentState.hasMore) return;
-
-    var more = document.createElement('button');
-    more.id = 'moreShopComments';
-    more.className = 'btn block';
-    more.textContent = '加载更多评价';
-    more.style.margin = '10px 0';
-    more.onclick = loadMoreShopComments;
-    box.appendChild(more);
+    moreButton($('#shopCommentList'), {
+      id: 'moreShopComments', text: '加载更多评价', margin: '10px 0',
+      visible: function () { return shopCommentState.hasMore; },
+      onClick: function () { shopCommentPager.loadMore(); }
+    });
   }
 
-  function loadMoreShopComments() {
-    if (!shopCommentState.hasMore || !shopCommentState.lastId) return;
-    var btn = document.getElementById('moreShopComments');
-    if (btn) btn.textContent = '加载中…';
-    api.get('/shop-comments/of/shop/' + shopCommentState.shopId +
-            '?size=' + shopCommentState.size + '&lastId=' + shopCommentState.lastId)
-      .then(function (list) {
-        list = list || [];
-        shopCommentState.hasMore = list.length >= shopCommentState.size;
-        shopCommentState.items = shopCommentState.items.concat(list);
-        shopCommentState.lastId = lastItemId(list) || shopCommentState.lastId;
-        paintShopComments();
-      }).catch(function (e) { toast(e.message); });
-  }
 
   function bindShopCommentForm(shop, myBlogs) {
     var input = $('#shopCommentInput');
@@ -887,50 +901,36 @@
     '</div>';
   }
 
-  var commentState = { blogId: null, items: [], lastId: null, size: 20, hasMore: false };
+  var commentState = { blogId: null, items: [], lastId: null, size: 20, hasMore: false, loading: false };
+
+  var commentPager = createPagedList({
+    state: commentState, buttonId: 'moreComments',
+    fetch: function (s) {
+      return api.get('/blog-comments/of/blog/' + s.blogId + '?size=' + s.size + '&lastId=' + s.lastId);
+    },
+    render: function () { paintComments(); },
+    onError: function (e) { toast(e.message); }
+  });
 
   function initComments(blogId, firstPage) {
-    commentState = {
-      blogId: blogId,
-      items: firstPage || [],
-      lastId: lastItemId(firstPage),
-      size: 20,
-      hasMore: (firstPage || []).length >= 20
-    };
+    commentState.blogId = blogId;
+    commentState.items = firstPage || [];
+    commentState.lastId = lastItemId(firstPage);
+    commentState.size = 20;
+    commentState.hasMore = (firstPage || []).length >= 20;
+    commentState.loading = false;
     paintComments();
   }
 
   function paintComments() {
     renderComments(commentState.items);
-
-    var box = $('#commentList');
-    var old = document.getElementById('moreComments');
-    if (old) old.remove();
-    if (!box || !commentState.hasMore) return;
-
-    var more = document.createElement('button');
-    more.id = 'moreComments';
-    more.className = 'btn block';
-    more.textContent = '加载更多评论';
-    more.style.margin = '12px 0';
-    more.onclick = loadMoreComments;
-    box.appendChild(more);
+    moreButton($('#commentList'), {
+      id: 'moreComments', text: '加载更多评论', margin: '12px 0',
+      visible: function () { return commentState.hasMore; },
+      onClick: function () { commentPager.loadMore(); }
+    });
   }
 
-  function loadMoreComments() {
-    if (!commentState.hasMore || !commentState.lastId) return;
-    var btn = document.getElementById('moreComments');
-    if (btn) btn.textContent = '加载中…';
-    api.get('/blog-comments/of/blog/' + commentState.blogId +
-            '?size=' + commentState.size + '&lastId=' + commentState.lastId)
-      .then(function (list) {
-        list = list || [];
-        commentState.hasMore = list.length >= commentState.size;
-        commentState.items = commentState.items.concat(list);
-        commentState.lastId = lastItemId(list) || commentState.lastId;
-        paintComments();
-      }).catch(function (e) { toast(e.message); });
-  }
 
   function renderComments(list) {
     var box = $('#commentList');
@@ -1002,7 +1002,7 @@
 
   /* ---------------- 我的 ---------------- */
   /* ---------------- 我的订单 ---------------- */
-  var orderState = { items: [], lastId: null, size: 10, hasMore: false };
+  var orderState = { items: [], lastId: null, size: 10, hasMore: false, loading: false };
 
   function renderOrders() {
     if (!localStorage.getItem(TOKEN_KEY)) {
@@ -1019,7 +1019,7 @@
         '<div class="muted" id="orderBalance" style="margin-bottom:8px">余额加载中…</div>' +
         '<div id="orderList"><div class="loading">加载中…</div></div>' +
       '</div>';
-    orderState = { items: [], lastId: null, size: 10, hasMore: false };
+    orderState.items = []; orderState.lastId = null; orderState.size = 10; orderState.hasMore = false; orderState.loading = false;
     loadOrders(false);
     loadBalance();
   }
@@ -1035,20 +1035,19 @@
     });
   }
 
-  function loadOrders(append) {
-    var q = '/voucher-order/my?size=' + orderState.size +
-            (orderState.lastId ? '&lastId=' + orderState.lastId : '');
-    api.get(q).then(function (list) {
-      list = list || [];
-      orderState.hasMore = list.length >= orderState.size;
-      orderState.items = append ? orderState.items.concat(list) : list;
-      if (list.length) orderState.lastId = list[list.length - 1].id;
-      paintOrders();
-    }).catch(function (e) {
+  var orderPager = createPagedList({
+    state: orderState, buttonId: 'moreOrders',
+    fetch: function (s) {
+      return api.get('/voucher-order/my?size=' + s.size + (s.lastId ? '&lastId=' + s.lastId : ''));
+    },
+    render: function () { paintOrders(); },
+    onError: function (e) {
       var box = $('#orderList');
       if (box) box.innerHTML = '<div class="empty">加载失败：' + esc(e.message) + '</div>';
-    });
-  }
+    }
+  });
+
+  function loadOrders(append) { return orderPager.load(!!append); }
 
   function paintOrders() {
     var box = $('#orderList');

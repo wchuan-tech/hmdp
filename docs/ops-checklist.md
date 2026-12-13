@@ -1,0 +1,78 @@
+# 生产部署检查清单
+
+> 最后核对：2026-12-13
+> 适用版本：`eafad9f` 之后的代码
+
+生产启动命令：
+
+```bash
+SPRING_PROFILES_ACTIVE=prod java -jar xiangli-0.0.1-SNAPSHOT.jar
+```
+
+`prod` profile 会做两件事：日志收敛到 info、Actuator 只暴露 `health`/`info`；
+并在启动时校验 `XIANGLI_SYNC_TOKEN`（不配或过短直接启动失败）。
+
+---
+
+## 1. 必配环境变量
+
+| 变量 | 默认值 | 不配会发生什么 |
+|---|---|---|
+| `SPRING_PROFILES_ACTIVE` | 无 | 不设为 `prod` 时：日志是 debug（写量大）、Actuator 暴露 5 个端点、sync-token 校验不生效 |
+| `XIANGLI_SYNC_TOKEN` | 空 | **prod 下启动直接失败**（校验长度 ≥ 16）。若绕过 profile，`POST /shop/sync` 处于免登录白名单且「空 token = 不校验」，任何人都能触发高德全量同步、烧配额、覆盖店铺数据 |
+| `XIANGLI_UPLOAD_DIR` | 本机绝对路径（`C:/develop/.../imgs/`） | 用默认值时会往一个生产上不存在的目录写，上传接口报错；且 nginx 静态目录访问不到 |
+| `XIANGLI_AMAP_KEY` | 空 | 高德同步接口返回「未配置 Key」，`/shop/sync` 不可用；AI 能力不受影响 |
+| `DEEPSEEK_API_KEY` | 空 | AI 全部降级为 `fallback=true` 的演示文案（页面不白屏，但没有真实回答） |
+| `SPRING_DATASOURCE_URL` | `jdbc:mysql://127.0.0.1:3306/xiangli?...` | 连不上数据库，启动失败（Flyway 迁移也会失败） |
+| `SPRING_DATASOURCE_USERNAME` / `PASSWORD` | `root` / `root` | 生产用 root 且弱口令，等于把库交出去 |
+| `SPRING_DATA_REDIS_HOST` / `PORT` | `127.0.0.1` / `6379` | 连不上 Redis：启动失败（Redisson、Stream 消费者、缓存都依赖它） |
+| `EMBEDDING_API_KEY`（可选） | 空 | 向量检索不启用（语义补位失效，关键词检索照常） |
+| `XIANGLI_REINDEX_TOKEN`（可选） | 空 | `/ai/admin/reindex` 不做 token 校验；只要该接口不对外暴露即可接受 |
+
+> 默认值仅用于本地开发。生产**每一个**都应该显式设置。
+
+---
+
+## 2. 启动后自检
+
+```bash
+# 1) 健康检查：应为 200，且 body 只有 status（show-details=never）
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8082/actuator/health
+curl -s http://127.0.0.1:8082/actuator/health
+
+# 2) 敏感端点必须 404
+for ep in env beans configprops; do
+  code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8082/actuator/$ep)
+  echo "/actuator/$ep -> $code"
+done
+
+# 3) 同步接口必须带 token（未带应被拒）
+curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8082/shop/sync
+
+# 4) 上传目录可写（上传一张图，再用 nginx 地址访问）
+curl -s -F "file=@test.png" http://127.0.0.1:8082/upload/blog
+```
+
+期望结果：
+
+| 检查 | 期望 |
+|---|---|
+| `/actuator/health` | 200，`{"status":"UP"}`（无组件详情） |
+| `/actuator/env` / `beans` / `configprops` | 404 |
+| `POST /shop/sync` 不带 token | 非 200（被拒） |
+| `POST /upload/blog` | 返回文件名；对应 nginx `/imgs/...` 可访问 |
+
+---
+
+## 3. 配置外置说明
+
+| 配置 | 位置 | 覆盖方式 |
+|---|---|---|
+| 上传目录 | `xiangli.upload-dir` | `XIANGLI_UPLOAD_DIR` |
+| 高德 Key 文件 | `spring.config.import` | `XIANGLI_AMAP_KEY_FILE` |
+| 高德 Key 本体 | `xiangli.amap.key` | `XIANGLI_AMAP_KEY` |
+| 同步 token | `xiangli.amap.sync-token` | `XIANGLI_SYNC_TOKEN` |
+| AI Key | `xiangli.ai.api-key` | `DEEPSEEK_API_KEY` |
+| 向量检索 | `xiangli.ai.embedding.*` | `EMBEDDING_BASE_URL` / `EMBEDDING_API_KEY` |
+
+> 原则：**代码与 yaml 里不允许出现生产路径或密钥明文**，只允许出现本地开发的默认值。

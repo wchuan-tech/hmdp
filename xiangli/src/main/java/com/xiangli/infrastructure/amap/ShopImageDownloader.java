@@ -5,7 +5,8 @@ import com.xiangli.modules.user.entity.User;
 import cn.hutool.core.util.StrUtil;
 import com.xiangli.modules.shop.entity.Shop;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
+import com.xiangli.config.UploadProperties;
+import jakarta.annotation.Resource;
 import org.springframework.stereotype.Component;
 
 import java.io.InputStream;
@@ -52,8 +53,8 @@ public class ShopImageDownloader {
             .followRedirects(HttpClient.Redirect.NORMAL)
             .build();
 
-    @Value("${xiangli.upload-dir:./imgs/}")
-    private String uploadDir;
+    @Resource
+    private UploadProperties uploadProperties;
 
     /**
      * @param shops 待处理的店铺，方法会直接改写其 images 字段
@@ -63,7 +64,7 @@ public class ShopImageDownloader {
         if (shops == null || shops.isEmpty()) {
             return 0;
         }
-        Path directory = Paths.get(uploadDir).resolve("shops");
+        Path directory = Paths.get(uploadProperties.getUploadDir()).resolve("shops");
         try {
             Files.createDirectories(directory);
         } catch (Exception e) {

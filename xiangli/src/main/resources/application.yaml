@@ -13,7 +13,7 @@ spring:
   config:
     # 本地高德 Key 放在仓库根目录、不提交；文件不存在时自动忽略。
     # 环境变量 XIANGLI_AMAP_KEY 仍可覆盖文件里的默认值。
-    import: optional:file:C:/develop/Git/Reposity/xiangli/xiangli-amap-key.yaml
+    import: optional:file:${XIANGLI_AMAP_KEY_FILE:../xiangli-amap-key.yaml}
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
     url: jdbc:mysql://127.0.0.1:3306/xiangli?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true
@@ -66,7 +66,8 @@ mybatis-plus:
   type-aliases-package: com.xiangli.modules.user.entity,com.xiangli.modules.shop.entity,com.xiangli.modules.content.entity,com.xiangli.modules.social.entity,com.xiangli.modules.order.entity,com.xiangli.infrastructure.task
 xiangli:
   # 图片上传目录，指向 nginx 的静态资源目录，上传后可直接通过 http://localhost:8080/imgs/ 访问
-  upload-dir: "C:/develop/Git/Reposity/xiangli/nginx-1.18.0/html/xiangli/imgs/"
+  # 生产必须用 XIANGLI_UPLOAD_DIR 覆盖（见 docs/ops-checklist.md）；默认值保证本地零配置可跑
+  upload-dir: "${XIANGLI_UPLOAD_DIR:C:/develop/Git/Reposity/xiangli/nginx-1.18.0/html/xiangli/imgs/}"
   # 高德店铺数据同步：key 建议用环境变量注入，避免把 Key 提交进仓库
   amap:
     key: ${XIANGLI_AMAP_KEY:}

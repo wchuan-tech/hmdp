@@ -11,3 +11,15 @@ logging:
   level:
     root: info
     com.xiangli: info
+
+# 生产只暴露健康检查与版本信息：env / beans / configprops 会泄露连接串与密钥
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+      show-components: never
+      # 连组件状态也不展示：只留一个 status，避免泄露依赖版本

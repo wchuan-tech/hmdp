@@ -40,6 +40,9 @@ public class MvcConfig implements WebMvcConfigurer {
                         // 运维端点：生产应通过 management.server.port 单独暴露或加网络 ACL，
                         // 这里放行是为了本地能直接看健康检查与指标
                         "/actuator/**",
+                        // 错误转发：未匹配路径会 forward 到 /error；不放行的话，
+                        // 一个本该 404 的请求会被登录拦截器改写成 401
+                        "/error",
                         "/user/code",
                         "/user/login",
                         "/blog/hot",

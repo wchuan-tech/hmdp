@@ -176,7 +176,7 @@ mvn -q org.jacoco:jacoco-maven-plugin:0.8.12:prepare-agent test `
 
 | 日期 | 用例总数 | 执行 | 失败 | 行覆盖 | 备注 |
 |---|---:|---:|---:|---:|---|
-| 2026-12-13 | 85 | 74（默认）+ 6（集成） | 0 | 34.1% / 27.7% | 新增 `AiIntentRouterTest`（10）、6 个 Testcontainers 集成用例、拆分 `AiServiceImpl` 后补 20 个纯函数用例（净增 12） |
+| 2026-12-13 | 88 | 74（默认）+ 9（集成） | 0 | 34.1% / 27.7% | 新增 `AiIntentRouterTest`（10）、6 个 Testcontainers 集成用例、拆分 `AiServiceImpl` 后补 20 个纯函数用例（净增 12）；阶段 6 再补 3 个消费者可靠性用例 |
 | 2026-12-12 | 57 | 52 | 0 | 31.2% | Agent 循环改造后的基线 |
 
 > 用例总数包含 `@Disabled` 的 5 个手工工具方法，所以「执行数」比总数少 5。
@@ -228,6 +228,23 @@ mvn test -Pintegration # 只跑 @Tag("integration")，需要 Docker
 `OrderStateMachineTest` 仍跑在本机 MySQL/Redis（未迁移到容器），
 它和新增的 5 个场景是互补的：状态机测单条订单的迁移，这里测并发与安全边界。
 ---
+
+
+### 8.5 消费者可靠性（阶段 6 补）
+
+`VoucherOrderConsumerIntegrationTest`（3 个用例，`@Tag("integration")`），
+用 `@TestPropertySource` 把 `claim-min-idle-ms` / `claim-interval-ms` 压到 200ms、
+`max-delivery` 设为 2、锁等待设为 0——靠「占住下单锁」制造稳定失败，没有往业务代码加测试开关。
+
+| 用例 | 做法 | 断言 |
+|---|---|---|
+| 重复投递幂等 | 同内容消息投两次 | 只落一单，PEL 清空 |
+| 失败重试 | 先占锁，再发消息；随后放锁 | 消息留 PEL，认领重试后落库、PEL 清空 |
+| 超限转死信 | 持续占锁 | 进 DLQ，原消息删除，PEL 清空，不落库 |
+
+此时集成用例总数为 **9**（原 6 + 消费者 3），连续 2 轮全绿：61.9s / 87.9s。
+
+未覆盖：`recoverOwnPending`（启动时回捞自己的 PEL）需要重启进程才能验证，仍无自动化。
 
 ## 9. 阶段 4 拆分后的测试补充
 

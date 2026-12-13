@@ -81,7 +81,7 @@ curl -s -F "file=@test.png" http://127.0.0.1:8082/upload/blog
 ## 4. 图片目录（部署时挂载）
 
 店铺与笔记图片**不再进 git 仓库**（`.gitignore` 已排除 `nginx-1.18.0/html/xiangli/imgs/`）。
-目录内容 64.5 MB / 302 张，从 git 里移出是为了仓库瘦身，不是删除数据。
+目录内容 64.5 MB / 314 个文件（302 张图片，其余为目录占位文件），从 git 里移出是为了仓库瘦身，不是删除数据。
 
 生产部署要求：
 
@@ -101,3 +101,22 @@ Copy-Item -Recurse -Force ..\temp\imgs-backup\* nginx-1.18.0\html\xiangli\imgs\
 ```
 
 > 目录为空时服务仍能启动，只是店铺/笔记图片显示为破图；上传接口写入的也是这个目录。
+### 4.1 git 体积说明（「图片历史」是什么）
+
+图片曾经被提交进仓库，所以**旧提交里仍有它们**。`git rm --cached` 只让当前版本不再跟踪，
+不会动历史，否则老提交就损坏了。
+
+实测（2026-12-13）：
+
+| 项 | 数字 |
+|---|---|
+| `.git` 目录总大小 | 37.3 MB |
+| 其中历史里的图片对象 | 约 34.6 MB（170 个对象） |
+| 当前 HEAD 跟踪的图片 | 0 |
+| 磁盘工作区图片 | 64.5 MB（仍在，nginx 使用） |
+
+**决策：不重写历史。** 本仓库单人维护，多下载 ~35 MB 换取完整可追溯的提交记录是划算的，
+而 `git filter-repo` 会让所有 commit hash 变化、必须 force push、协作者要重新 clone。
+
+将来若开源或多人频繁 clone，再考虑重写，步骤是：先 `git clone --mirror` 备份，
+dry-run 确认 `--path nginx-1.18.0/html/xiangli/imgs --invert-paths` 只影响图片，最后 force push。

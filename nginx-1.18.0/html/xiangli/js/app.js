@@ -320,7 +320,7 @@
         b.onclick = function () {
           homeState.typeId = Number(b.dataset.type);
           homeState.name = '';
-          homeState.lastId = null;
+          homePager.reset();
           renderHome();
         };
       });
@@ -328,7 +328,7 @@
 
       $('#searchBtn').onclick = function () {
         homeState.name = $('#searchInput').value.trim();
-        homeState.lastId = null;
+        homePager.reset();
         loadShops();
       };
       $('#searchInput').onkeydown = function (e) { if (e.key === 'Enter') $('#searchBtn').click(); };
@@ -542,7 +542,14 @@
     function loadMore() {
       if (state.hasMore && state.lastId && !state.loading) load(true);
     }
-    return { load: load, loadMore: loadMore };
+    /** 换分类/换店铺/重新登录时清空游标与状态，避免把上一页的 lastId 带进新列表 */
+    function reset() {
+      state.items = [];
+      state.lastId = null;
+      state.hasMore = true;
+      state.loading = false;
+    }
+    return { load: load, loadMore: loadMore, reset: reset };
   }
 
   /** 「加载更多」按钮：先移除旧的再按需追加，避免重复与残留 */
@@ -567,12 +574,11 @@
   });
 
   function initShopComments(shopId, firstPage) {
+    shopCommentPager.reset();
     shopCommentState.shopId = shopId;
     shopCommentState.items = firstPage || [];
     shopCommentState.lastId = lastItemId(firstPage);
-    shopCommentState.size = 20;
     shopCommentState.hasMore = (firstPage || []).length >= 20;
-    shopCommentState.loading = false;
     paintShopComments();
   }
 
@@ -913,12 +919,11 @@
   });
 
   function initComments(blogId, firstPage) {
+    commentPager.reset();
     commentState.blogId = blogId;
     commentState.items = firstPage || [];
     commentState.lastId = lastItemId(firstPage);
-    commentState.size = 20;
     commentState.hasMore = (firstPage || []).length >= 20;
-    commentState.loading = false;
     paintComments();
   }
 
@@ -1019,7 +1024,7 @@
         '<div class="muted" id="orderBalance" style="margin-bottom:8px">余额加载中…</div>' +
         '<div id="orderList"><div class="loading">加载中…</div></div>' +
       '</div>';
-    orderState.items = []; orderState.lastId = null; orderState.size = 10; orderState.hasMore = false; orderState.loading = false;
+    orderPager.reset();
     loadOrders(false);
     loadBalance();
   }

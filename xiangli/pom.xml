@@ -25,7 +25,10 @@
         <mysql.version>9.7.0</mysql.version>
         <!-- Spring AI 1.1.x 与 Spring Boot 3.5.x 对齐 -->
         <spring-ai.version>1.1.8</spring-ai.version>
-    </properties>
+            <!-- 集成测试默认排除：mvn test 不启动 Docker -->
+        <test.groups></test.groups>
+        <test.excludedGroups>integration</test.excludedGroups>
+</properties>
 
     <dependencyManagement>
         <dependencies>
@@ -140,6 +143,22 @@
             <groupId>org.springframework.ai</groupId>
             <artifactId>spring-ai-vector-store</artifactId>
         </dependency>
+        <!-- 集成测试：Testcontainers（版本由 Boot BOM 管理） -->
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>testcontainers</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>mysql</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>
@@ -156,7 +175,30 @@
                     </excludes>
                 </configuration>
             </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <!-- 默认不跑 @Tag("integration")：无 Docker 也能 mvn test 全绿 -->
+                    <groups>${test.groups}</groups>
+                    <excludedGroups>${test.excludedGroups}</excludedGroups>
+                    <environmentVariables>
+                        <!-- 本机镜像站拉不到 ryuk，关掉后由测试自己 stop 容器（见 AbstractIntegrationTest） -->
+                        <TESTCONTAINERS_RYUK_DISABLED>true</TESTCONTAINERS_RYUK_DISABLED>
+                    </environmentVariables>
+                </configuration>
+            </plugin>
         </plugins>
     </build>
+
+    <profiles>
+        <profile>
+            <id>integration</id>
+            <properties>
+                <test.groups>integration</test.groups>
+                <test.excludedGroups>none</test.excludedGroups>
+            </properties>
+        </profile>
+    </profiles>
 
 </project>

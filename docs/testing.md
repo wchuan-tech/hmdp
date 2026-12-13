@@ -174,7 +174,54 @@ mvn -q org.jacoco:jacoco-maven-plugin:0.8.12:prepare-agent test `
 
 | 日期 | 用例总数 | 执行 | 失败 | 行覆盖 | 备注 |
 |---|---:|---:|---:|---:|---|
-| 2026-12-13 | 67 | 62 | 0 | 31.6% | 新增 `AiIntentRouterTest`（10）；连续 3 轮回归 |
+| 2026-12-13 | 73 | 62（+6 集成单独跑） | 0 | 31.6% | 新增 `AiIntentRouterTest`（10）与 6 个 Testcontainers 集成用例；连续 3 轮回归 |
 | 2026-12-12 | 57 | 52 | 0 | 31.2% | Agent 循环改造后的基线 |
 
 > 用例总数包含 `@Disabled` 的 5 个手工工具方法，所以「执行数」比总数少 5。
+---
+
+## 8. 集成测试（Testcontainers）
+
+阶段 3 新增，目的是给后续重构建安全网，不是堆覆盖率。
+
+### 8.1 运行方式
+
+```powershell
+mvn test              # 默认：只跑单元与本地集成，不启动 Docker
+mvn test -Pintegration # 只跑 @Tag("integration")，需要 Docker
+```
+
+实现方式：
+
+- `pom.xml` 的 surefire 默认 `<excludedGroups>integration</excludedGroups>`；
+- `-Pintegration` profile 把 `<groups>` 设为 `integration`、排除项设为 `none`；
+- 容器在 `AbstractIntegrationTest` 静态块里启动一次（MySQL 8.4 + Redis 7），全 JVM 共享；
+- 数据源与 Redis 地址用 `@DynamicPropertySource` 指向容器，不碰本机库。
+
+> **本机限制**：镜像站拉不到 `testcontainers/ryuk`，因此 surefire 里设了
+> `TESTCONTAINERS_RYUK_DISABLED=true`，并由测试在 JVM 退出时自己 `stop()` 容器。
+> 代价是异常退出（kill -9）可能留下容器，需要手动 `docker rm -f`。
+
+### 8.2 五个场景与实测耗时
+
+| # | 测试 | 断言 | 耗时（3 轮） |
+|---|---|---|---|
+| 1 | 秒杀并发不超卖 | 库存 100、200 用户并发：成功 100、订单 100、Redis/DB 库存均为 0 | 5.31 / 5.19 / 5.15s |
+| 2 | 一人一单 | 同一用户 10 并发：成功 1、订单 1 | 同上（同一次上下文） |
+| 3 | 越权读订单 | 用户 A 读用户 B 订单：`success=false` 且文案「订单不存在」；本人可读（正向对照） | 2.25 / 2.28 / 3.36s |
+| 4 | 缓存穿透 | 不存在的 shopId 查两次：DB 只查 1 次、空值缓存为 `""`、TTL > 0 | 28.95 / 32.49 / 32.08s（含上下文启动） |
+| 5 | 支付与取消竞态 | 5 轮并发：只出现一个终态；余额与库存各只动一次；Redis 与 DB 库存一致 | 0.82 / 0.93 / 0.96s |
+
+总耗时：53.3s / 46.2s / 50.3s（三轮）。
+
+### 8.3 稳定性与 flaky 判断
+
+- 三个轮次 6 个用例全部通过，**未观察到 flaky**。
+- 耗时大头是 `CachePenetrationIntegrationTest`（首个类，承担 Spring 上下文与容器启动约 25s），
+  不是用例本身慢。
+- 秒杀测试用轮询等待消费者落库（最长 60s），不是固定 `sleep`；竞态测试跑 5 轮以覆盖两种胜者。
+
+### 8.4 与既有测试的关系
+
+`OrderStateMachineTest` 仍跑在本机 MySQL/Redis（未迁移到容器），
+它和新增的 5 个场景是互补的：状态机测单条订单的迁移，这里测并发与安全边界。

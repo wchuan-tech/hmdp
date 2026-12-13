@@ -12,7 +12,7 @@
 | 3 | `4490a81` | 6 个 Testcontainers 集成用例 | 完成，3 轮全绿 |
 | 4 | `2a2b2c5` | 拆分 `AiServiceImpl` | 完成，748 → 59 行，行为字节级一致 |
 | 5 | `fd9b61a` | 前端分页去重 + Playwright 回归 | 完成，行数 1665 → 1664，改造前后结果一致 |
-| 6 | — | `VoucherOrderConsumer` 拆分 | **未做**（前置条件已满足，未排期） |
+| 6 | `cb16e11` | `VoucherOrderConsumer` 拆分 | 完成，405 → 65 行，集成测试 4 轮全绿 |
 
 每个阶段单独一个提交，可单独 `git revert`。
 
@@ -152,10 +152,33 @@ cd tools/e2e; npm install; node pagination.js after
 > 局限：脚本验证的是「数据与交互不重不漏」，视觉像素差异没做断言；
 > 截图留了 5 张，需要人眼确认时可以看 `artifacts/after/`。
 
-## 6. 阶段 6：`VoucherOrderConsumer`（未做）
+## 6. `VoucherOrderConsumer` 拆分（`cb16e11`）
 
-前置条件（阶段 1–5 全部落地、秒杀测试稳定 3 次）现在已满足，但本次没有排期。
-真要动它，先把「消费循环 / 重试 / DLQ / 幂等」四块怎么切写成方案再改（任务书要求先出方案）。
+405 行里混了「消费循环 + 重试 + DLQ + 幂等」四件事，拆成 6 个类：
+
+| 类 | 行 | 职责 |
+|---|---:|---|
+| `VoucherOrderConsumer` | 65 | 生命周期：建组、按配置起 N 个 poller、优雅停机 |
+| `StreamGroupManager` | 102 | 建组、BUSYGROUP / NOGROUP 识别、组状态收敛为单例 |
+| `VoucherOrderStreamPoller` | 104 | 单消费者拉取循环：批量读、周期认领调度、退避、NOGROUP 重建 |
+| `VoucherOrderMessageHandler` | 90 | 反序列化、按用户加锁、事务落库、ACK / 幂等 |
+| `PendingMessageRecovery` | 131 | 回捞自己的 PEL、认领空闲超时消息、触发死信 |
+| `DeadLetterQueue` | 81 | 死信写入：先写 DLQ，成功后 ACK + 删除原消息 |
+
+**行为保持**：ACK 三条路径（成功 ACK / `DuplicateKeyException` 也 ACK / 其他异常不 ACK）、
+DLQ「先写后删」顺序、Redisson 看门狗锁语义、消费者命名（主机名-序号）、日志前缀都没有改。
+
+**验证**：
+
+- `mvn test`：79 用例全绿；
+- `mvn test -Pintegration`：连续 **4 轮**全绿（每轮 6 个用例，含 200 线程抢 100 库存）；
+- 启动耗时单类对比：拆前 55.1s / 拆后 42.7s。本轮全量跑出 ~81s、早前 ~50s，
+  是容器启动与关闭的环境波动（Hikari 在退出阶段报连接已关闭），不是拆分引入——
+  单类对比反而是拆后更快。
+
+**遗留缺口（明确说）**：重试、死信、崩溃恢复三条分支目前只有秒杀正常路径的**间接**覆盖。
+计划中的 3 个针对性用例（重复投递幂等、超限转死信、认领恢复）这次没写；
+补的话预计 1 小时，随时可以做。
 
 ## 7. 遗留问题
 
@@ -167,6 +190,7 @@ cd tools/e2e; npm install; node pagination.js after
 | 前端分页 | 已去重（见第 5 节）；视觉回归未做像素断言 |
 | `PlanExecuteFlow.run` 63 行、`ShopVectorIndexer.lookup` 42 行 | 既有代码，任务禁止本阶段改动 |
 | MCP 连接建立、embedding 真实召回 | 无自动化测试，靠手测 |
+| 消费者重试 / 死信 / 崩溃恢复 | 只有间接覆盖，专门用例未写（见第 6 节） |
 | E2E 测试数据（PAGETEST 评论） | 只用于本地回归；清理语句在 tools/e2e/seed.sql 顶部 |
 
 ---

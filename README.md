@@ -83,6 +83,8 @@
 
 测试分层、用例清单、执行数据与覆盖率见 **[docs/testing.md](docs/testing.md)**（含回归 3 轮记录）。
 
+各业务链路的流程图（登录 / 缓存 / 秒杀 / 订单状态机 / 内容 / AI / 同步 / 异步任务）见 **[docs/flows.md](docs/flows.md)**，每张图都标注了对应的类和方法。
+
 ```powershell
 mvn test                                   # 全量（22 个用例，约 35 秒）
 mvn test -Dtest=OrderStateMachineTest      # 只跑订单状态机

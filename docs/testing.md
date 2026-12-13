@@ -246,3 +246,25 @@ mvn test -Pintegration # 只跑 @Tag("integration")，需要 Docker
 
 行为等价的证据是**结构 diff**：无 Key 模式下 6 条固定输入，改造前后响应字节完全一致
 （见 `temp/baseline` 与 `temp/after2`，均为临时目录，不入库）。
+---
+
+## 10. 前端分页回归（Playwright）
+
+阶段 5 的验证手段，脚本在 `tools/e2e/pagination.js`，用 playwright-core 驱动本机 Edge（不下载浏览器）。
+
+| 场景 | 断言 | 结果 |
+|---|---|---|
+| 首页分页 | 155 项 / 30 页 / 重复 0 | 通过 |
+| 店铺评价 | 30 项，id 唯一，按钮消失 | 通过 |
+| 笔记评论 | 25 项，文本唯一，按钮消失 | 通过 |
+| 我的订单 | 19 项，订单号唯一 | 通过 |
+| 空态 | 「这一带还没有店铺」，店铺数 0 | 通过 |
+| 连点加载更多 | 只发 1 次请求 | 通过 |
+
+改造前后 `result.json` 完全一致。测试数据由 `tools/e2e/seed.sql` 生成
+（店铺 10、笔记 100059 各 25 条一级评论，`status=0`），清理语句在同文件顶部。
+
+```powershell
+mysql -uroot -proot xiangli < tools/e2e/seed.sql
+cd tools/e2e; npm install; node pagination.js after
+```

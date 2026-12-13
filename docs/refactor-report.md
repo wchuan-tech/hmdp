@@ -11,8 +11,8 @@
 | 2 | `4fcb3ff` | 图片退出 git 跟踪 + 重复图扫描 | 完成，314 个文件退出跟踪，磁盘未动 |
 | 3 | `4490a81` | 6 个 Testcontainers 集成用例 | 完成，3 轮全绿 |
 | 4 | `2a2b2c5` | 拆分 `AiServiceImpl` | 完成，748 → 59 行，行为字节级一致 |
-| 5 | — | 前端分页去重 | **跳过**（理由见第 5 节） |
-| 6 | — | `VoucherOrderConsumer` 拆分 | **跳过**（前置条件未满足） |
+| 5 | `fd9b61a` | 前端分页去重 + Playwright 回归 | 完成，行数 1665 → 1664，改造前后结果一致 |
+| 6 | — | `VoucherOrderConsumer` 拆分 | **未做**（前置条件已满足，未排期） |
 
 每个阶段单独一个提交，可单独 `git revert`。
 
@@ -108,31 +108,54 @@ json/JsonExtractor              合并 extractJson 与 PlanJson.extract（PlanJs
 
 ---
 
-## 5. 阶段 5：前端分页去重（跳过）
+## 5. 前端分页去重（`fd9b61a`）
 
-**没有做，理由是硬性的**：
+`app.js` 里 4 处同构分页（首页、店铺评价、笔记评论、我的订单）改为复用一套工具：
 
-1. 验收要求「每改一处就人工回归一处」（首页滚动、店铺评论、笔记评论含楼中楼点赞、订单倒计时、空态、连点只发一次）；
-2. 本环境没有浏览器自动化工具，我无法真正点击验证；`app.js` 又零构建、DOM 与 `request()` 直接耦合；
-3. 任务总则写明「行为零变化是硬验收」，阶段 5 本身也标注「可独立跳过」。
+- 新增 `createPagedList`：游标 `lastId`、`hasMore`、追加/覆盖、按钮「加载中…」、连点保护；
+- 新增 `moreButton`：按钮的创建/移除/显隐一处处理；
+- `blogState` 只有 `{ tab: 'hot' }`，本来就没有游标分页，未动。
 
-在无法验证交互的前提下改 4 处分页，属于用「看起来对」换「可能坏」，与硬验收冲突，所以停在这里。
+行数 **1665 → 1664（−1）**。这不是靠删代码换体积：4 个渲染函数仍是页面专属，
+收益是重复的游标/追加/按钮逻辑集中到一处；任务书允许的上限是「增加不超过 30 行」，这里是略降。
 
-**要继续的话**，需要满足其一：
+**顺手修了一个隐藏 bug**：`orderState` 原本在 `renderOrders` 里整体重新赋值，
+分页器会持有旧对象，改造后订单列表直接为空（E2E 第一次跑就暴露了）；已改为原地重置。
 
-- 给我一个可跑的浏览器（Playwright / Selenium / 或允许我装 Playwright 的 chromium）；
-- 或者你同意「我先改 1 处（店铺评论），你在浏览器点一遍确认，再改剩下 3 处」。
+### 验证方式
 
-补充：`blogState` 只有 `{ tab: 'hot' }`，本来就没有游标分页，可抽的是 4 处而不是 5 处。
+`tools/e2e/pagination.js`：Playwright（playwright-core + 本机 Edge，不下载浏览器）
+驱动真实页面，点位覆盖任务书要求的 5 项 + 连点。
 
----
+| 场景 | 断言 | 改造前 | 改造后 |
+|---|---|---|---|
+| 首页分页 | 项数 / 页数 / 重复 | 155 / 30 / 0 | 155 / 30 / 0 |
+| 店铺评价 | 项数 / id 唯一 / 按钮消失 | 30 / 30 / ✓ | 30 / 30 / ✓ |
+| 笔记评论 | 项数 / 文本唯一 / 按钮消失 | 25 / 25 / ✓ | 25 / 25 / ✓ |
+| 我的订单 | 项数 / 订单号唯一 | 19 / 19 | 19 / 19 |
+| 空态 | 显示「这一带还没有店铺」且店铺数 0 | ✓ | ✓ |
+| 连点「加载更多」 | 只发 1 次请求 | 1 | 1 |
 
-## 6. 阶段 6：`VoucherOrderConsumer`（跳过）
+改造前后 `result.json` **完全一致**；截图在 `tools/e2e/artifacts/{baseline,after}/`（未入库）。
+测试数据由 `tools/e2e/seed.sql` 生成（店铺 10、笔记 100059 各 25 条一级评论），
+文件顶部有清理语句。
 
-前置条件是「阶段 1–5 全部落地 + 秒杀测试稳定 3 次」。阶段 5 未做，条件不满足；
-秒杀测试本身 3 轮全绿，可作为将来动它的安全网。
+复现：
 
----
+```powershell
+# 1) 写测试数据 + 登录 token（脚本会读 login:token:e2e-token）
+mysql -uroot -proot xiangli < tools/e2e/seed.sql
+# 2) 跑
+cd tools/e2e; npm install; node pagination.js after
+```
+
+> 局限：脚本验证的是「数据与交互不重不漏」，视觉像素差异没做断言；
+> 截图留了 5 张，需要人眼确认时可以看 `artifacts/after/`。
+
+## 6. 阶段 6：`VoucherOrderConsumer`（未做）
+
+前置条件（阶段 1–5 全部落地、秒杀测试稳定 3 次）现在已满足，但本次没有排期。
+真要动它，先把「消费循环 / 重试 / DLQ / 幂等」四块怎么切写成方案再改（任务书要求先出方案）。
 
 ## 7. 遗留问题
 
@@ -141,9 +164,10 @@ json/JsonExtractor              合并 extractJson 与 PlanJson.extract（PlanJs
 | 图片历史（64.5 MB）未从 `.git` 重写 | 等你决定，两方案已给 |
 | 145 组重复图（29.4 MB）仍在磁盘 | 按 A 方案只退出跟踪，未物理删除 |
 | ryuk 被禁用 | 异常退出可能留下容器，需手动 `docker rm -f` |
-| 前端分页重复代码 | 未处理（见第 5 节） |
+| 前端分页 | 已去重（见第 5 节）；视觉回归未做像素断言 |
 | `PlanExecuteFlow.run` 63 行、`ShopVectorIndexer.lookup` 42 行 | 既有代码，任务禁止本阶段改动 |
 | MCP 连接建立、embedding 真实召回 | 无自动化测试，靠手测 |
+| E2E 测试数据（PAGETEST 评论） | 只用于本地回归；清理语句在 tools/e2e/seed.sql 顶部 |
 
 ---
 
@@ -155,6 +179,9 @@ cd C:\develop\Git\Reposity\xiangli\xiangli
 mvn -q test                      # 79 用例，不启动 Docker
 mvn test -Pintegration           # 6 个容器化集成用例
 mvn -q -DskipTests package
+
+# 前端分页回归（需本机 Edge）
+cd tools/e2e; npm install; node pagination.js after
 
 # 生产端点自检（需 prod + token）
 $env:XIANGLI_SYNC_TOKEN='0123456789abcdef'

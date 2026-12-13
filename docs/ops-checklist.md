@@ -76,3 +76,28 @@ curl -s -F "file=@test.png" http://127.0.0.1:8082/upload/blog
 | 向量检索 | `xiangli.ai.embedding.*` | `EMBEDDING_BASE_URL` / `EMBEDDING_API_KEY` |
 
 > 原则：**代码与 yaml 里不允许出现生产路径或密钥明文**，只允许出现本地开发的默认值。
+---
+
+## 4. 图片目录（部署时挂载）
+
+店铺与笔记图片**不再进 git 仓库**（`.gitignore` 已排除 `nginx-1.18.0/html/xiangli/imgs/`）。
+目录内容 64.5 MB / 302 张，从 git 里移出是为了仓库瘦身，不是删除数据。
+
+生产部署要求：
+
+1. 准备一个持久化目录（对象存储挂载或宿主机目录）；
+2. 设置 `XIANGLI_UPLOAD_DIR` 指向它，并把同一目录挂给 nginx 的 `/imgs/`；
+3. 从备份恢复图片（见下），保持原文件名与子目录结构——数据库里存的是 `/imgs/...` 路径，
+   改名会让历史数据 404。
+
+本地开发恢复命令（从备份或对象存储拉回）：
+
+```powershell
+# 从本地备份恢复（备份目录示例：temp/imgs-backup）
+Copy-Item -Recurse -Force ..\temp\imgs-backup\* nginx-1.18.0\html\xiangli\imgs\
+
+# 或从对象存储同步（示例，按实际桶与工具替换）
+# aws s3 sync s3://xiangli-imgs/ nginx-1.18.0/html/xiangli/imgs/
+```
+
+> 目录为空时服务仍能启动，只是店铺/笔记图片显示为破图；上传接口写入的也是这个目录。

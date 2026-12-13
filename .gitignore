@@ -31,3 +31,6 @@ Synchronizing Timer.jmx
 
 # 向量库落盘文件（可由 /ai/admin/reindex 重建）
 data/
+
+# 店铺/笔记图片：部署时从对象存储或备份恢复，不进仓库
+nginx-1.18.0/html/xiangli/imgs/

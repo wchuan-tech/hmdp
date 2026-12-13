@@ -8,6 +8,16 @@ server:
     accept-count: 1000
     max-connections: 10000
 spring:
+  # 显式排除 MCP 自动配置：我们走手动懒加载（McpToolProvider），
+  # 自动配置在未启用时仍会打 sampling/elicitation 的 WARN，也会多建无用的 bean
+  autoconfigure:
+    exclude:
+      - org.springframework.ai.mcp.client.common.autoconfigure.McpClientAutoConfiguration
+      - org.springframework.ai.mcp.client.common.autoconfigure.McpToolCallbackAutoConfiguration
+      - org.springframework.ai.mcp.client.common.autoconfigure.annotations.McpClientAnnotationScannerAutoConfiguration
+      - org.springframework.ai.mcp.client.common.autoconfigure.StdioTransportAutoConfiguration
+      - org.springframework.ai.mcp.client.httpclient.autoconfigure.StreamableHttpHttpClientTransportAutoConfiguration
+      - org.springframework.ai.mcp.client.httpclient.autoconfigure.SseHttpClientTransportAutoConfiguration
   application:
     name: xiangli
   config:

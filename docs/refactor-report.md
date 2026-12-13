@@ -105,7 +105,7 @@ json/JsonExtractor              合并 extractJson 与 PlanJson.extract（PlanJs
 （寒暄 / 单店问答 / 推荐 / 规划 / draft / summary），改造前后响应**字节完全一致，差异 0**。
 
 测试净增 12 个用例（新增 6 类 20 个，删除 2 个引用旧私有方法的测试）；
-`mvn test` 79 用例全绿，`mvn test -Pintegration` 6 用例全绿（当时；之后补到 9 个）。
+`mvn test` 79 用例全绿（当时含 5 个 `@Disabled`；T-08 删除后为 76），`mvn test -Pintegration` 6 用例全绿（之后补到 9 个）。
 
 ---
 
@@ -171,7 +171,7 @@ DLQ「先写后删」顺序、Redisson 看门狗锁语义、消费者命名（�
 
 **验证**：
 
-- `mvn test`：79 用例全绿；
+- `mvn test`：76 用例全绿（当时 79，含 5 个 `@Disabled`）；
 - `mvn test -Pintegration`：连续 **4 轮**全绿（当时每轮 6 个用例，补测试后为 9 个；含 200 线程抢 100 库存）；
 - 启动耗时单类对比：拆前 55.1s / 拆后 42.7s。本轮全量跑出 ~81s、早前 ~50s，
   是容器启动与关闭的环境波动（Hikari 在退出阶段报连接已关闭），不是拆分引入——
@@ -210,7 +210,7 @@ DLQ「先写后删」顺序、Redisson 看门狗锁语义、消费者命名（�
 ```powershell
 cd C:\develop\Git\Reposity\xiangli\xiangli
 
-mvn -q test                      # 79 用例，不启动 Docker
+mvn -q test                      # 76 用例，不启动 Docker
 mvn test -Pintegration           # 9 个容器化集成用例
 mvn -q -DskipTests package
 

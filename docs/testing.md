@@ -12,9 +12,10 @@
 
 | 层次 | 定义 | 依赖 | 数量 |
 |---|---|---|---|
-| 单元测试 | 只测一个类，外部依赖全部 mock 或内存实现 | 无（不启 Spring） | 51 |
+| 单元测试 | 只测一个类，外部依赖全部 mock 或内存实现 | 无（不启 Spring） | 65 |
 | 集成测试 | `@SpringBootTest`，真实 MySQL（`xiangli_test`）+ 真实 Redis | MySQL + Redis | 11 |
 | 冒烟测试 | 启动完整 Web 上下文，打一次 `/ai/chat`，确认无 Key 时降级 | MySQL + Redis | 1（含在集成 11 里） |
+| 容器集成 | Testcontainers 起 MySQL + Redis，`@Tag("integration")` | Docker | 9（`mvn test -Pintegration`） |
 | 回归测试 | 连续多轮跑全量，确认结果与耗时稳定 | 同上 | 3 轮 |
 
 「回归」在本项目里不是单独一套用例，而是**把全量重复执行、比对失败数与耗时**：
@@ -24,30 +25,36 @@ AI 链路改动频繁，一次绿灯不代表稳定，所以记录连续 3 轮�
 
 ## 2. 测试清单
 
-### 2.1 单元测试（51）
+### 2.1 单元测试（65）
 
 | 测试类 | 用例 | 耗时* | 覆盖什么 |
 |---|---:|---:|---|
 | `AiIntentRouterTest` | 10 | 0.010s | 三种路由的判定规则、前端 `mode` 优先级、大小写、未知 mode、空输入 |
-| `AgentLoopFlowTest` | 6 | 3.506s | 编排层：直接回答、工具执行后的轨迹、空回答回落、调用失败上抛、并发隔离 |
+| `AgentLoopFlowTest` | 8 | 3.506s | 编排层：直接回答、工具轨迹、空回答回落、调用失败上抛、并发隔离、超限/超时兜底（T-01） |
 | `TracedToolCallingManagerTest` | 6 | 0.065s | 框架钩子：轨迹记录、超限终止指令、二次超限抛 `TOOL_LIMIT`、工具异常转文本、无 trace 透传、超时 |
 | `AiToolRegistryTest` | 5 | 1.044s | 本地 + MCP 工具合并、重名加 `mcp_` 前缀、总数上限 20、MCP 异常转文本 |
 | `AiChatMemoryTest` | 5 | 0.009s | 窗口截断、LRU 淘汰、内容清洗、清空、空 id |
 | `AmapShopMapperTest` | 4 | 0.035s | 高德 POI → 实体字段映射 |
 | `ShopVectorIndexerTest` | 4 | 0.581s | 索引构建、语义排序、增量删除、embedding 异常降级 |
-| `AiServiceImplMemoryTest` | 4 | 0.050s | 记忆写入时机：成功写、降级不写、未开启不写、空问题不写 |
-| `AiServiceImplSemanticTest` | 4 | 0.052s | 语义补位：命中≥3 不走向量、去重合并、封顶 5、看单店不补位 |
+| `AiChatOrchestratorTest` | 4 | 0.050s | 记忆写入时机：成功写、降级不写、未开启不写、空问题不写 |
+| `AiConversationSupportTest` | 4 | 0.040s | 历史清洗：截断、10 条上限、角色归一、合并去重 |
+| `AiRetrievalServiceTest` | 5 | 0.052s | 语义补位：命中≥3 不走向量、去重合并、封顶 5、看单店不补位 |
+| `AiReplyAssemblerTest` | 2 | 0.010s | sources 去重保序、links 按 id 去重 |
+| `AiPromptFactoryTest` | 2 | 0.010s | `score10` 边界、单店上下文 |
+| `AiDraftServiceTest` | 3 | 0.020s | JSON 前后带解释、标题截断、非 JSON 容错 |
 | `AmapPlaceParserTest` | 3 | 0.659s | 高德地址/商圈文本解析 |
 
 \* 耗时为含 JaCoCo agent 的单轮测量，不含 JVM 启动。
 
-### 2.2 集成与冒烟（11 执行 + 5 跳过）
+### 2.2 集成与冒烟（11）
 
 | 测试类 | 用例 | 耗时 | 覆盖什么 |
 |---|---:|---:|---|
 | `OrderStateMachineTest` | 10 | 6.361s | 订单 6 状态迁移、余额扣减、库存回补、退款幂等、8 线程并发支付幂等 |
 | `AiChatFallbackSmokeTest` | 1 | 9.816s | 完整 Web 上下文启动 + 无 Key 时 `/ai/chat` 返回 `fallback=true` |
-| `XiangliApplicationTests` | 5 | — | **已 `@Disabled`**：手工造数工具，会写真实库与 Redis，不作为自动化测试执行 |
+
+> `XiangliApplicationTests`（5 个手工造数方法，原 `@Disabled`）已删除（T-08）：
+> 造数能力保留在 `tools/e2e/seed.sql` 与 `docs/data-scale-up.md`，不再保留被跳过的测试。
 
 集成测试跑在独立库 `xiangli_test`（Flyway 建表）+ 本机 Redis，
 数据用固定 id `990001`，每个用例前后清理。
@@ -68,18 +75,20 @@ mvn -q test
 | 2 | 0 | 67 | 0 | 0 | 5 | 24.7s |
 | 3 | 0 | 67 | 0 | 0 | 5 | 25.0s |
 
-- 67 个用例 = 62 执行 + 5 跳过（`@Disabled` 的手工造数工具）
+- 67 个用例 = 62 执行 + 5 跳过（当时含 `@Disabled` 的手工造数工具）
 - 三轮耗时波动 **±0.5s（约 2%）**，无偶发失败
+
+> 上表是阶段 3 的口径。T-01/T-08 之后为 **76 用例、0 跳过**（含 11 个本地集成）。
 
 ### 3.2 分层执行
 
 | 范围 | 命令 | 用例 | 耗时 |
 |---|---|---:|---:|
-| 只跑单元 | `mvn -q "-Dtest=!XiangliApplicationTests,!OrderStateMachineTest,!AiChatFallbackSmokeTest" test` | 51 | 11.6s |
+| 只跑单元 | `mvn -q "-Dtest=!OrderStateMachineTest,!AiChatFallbackSmokeTest" test` | 65 | 11.6s |
 | 只跑集成 | `mvn -q "-Dtest=OrderStateMachineTest,AiChatFallbackSmokeTest" test` | 11 | 24.1s |
+| 打包 | `mvn -q -DskipTests package` | — | 产出 69.9 MB jar |
 
 > 上面两行是引入 Testcontainers **之前**的测量；容器化集成测试见第 8 节，两者不冲突但别混着引用。
-| 打包 | `mvn -q -DskipTests package` | — | 产出 69.9 MB jar |
 
 集成测试单独跑几乎和全量一样慢——时间都花在启动 Spring 上下文与建连上，不在断言上。
 
@@ -161,7 +170,7 @@ cd C:\develop\Git\Reposity\xiangli\xiangli
 mvn -q test
 
 # 只跑单元（无外部依赖）
-mvn -q "-Dtest=!XiangliApplicationTests,!OrderStateMachineTest,!AiChatFallbackSmokeTest" test
+mvn -q "-Dtest=!OrderStateMachineTest,!AiChatFallbackSmokeTest" test
 
 # 只跑集成
 mvn -q "-Dtest=OrderStateMachineTest,AiChatFallbackSmokeTest" test
@@ -178,7 +187,7 @@ mvn -q org.jacoco:jacoco-maven-plugin:0.8.12:prepare-agent test `
 
 | 日期 | 用例总数 | 执行 | 失败 | 行覆盖 | 备注 |
 |---|---:|---:|---:|---:|---|
-| 2026-12-13 | 88 | 74（默认）+ 9（集成） | 0 | 34.1% / 27.7% | 新增 `AiIntentRouterTest`（10）、6 个 Testcontainers 集成用例、拆分 `AiServiceImpl` 后补 20 个纯函数用例（净增 12）；阶段 6 再补 3 个消费者可靠性用例 |
+| 2026-12-13 | 85 | 76（默认）+ 9（容器集成） | 0 | 34.1% / 27.7% | 新增路由/纯函数/消费者共 33 个用例；T-01 补 2 个超限兜底；T-08 删除 5 个 `@Disabled` 手工工具（-5 跳过） |
 | 2026-12-12 | 57 | 52 | 0 | 31.2% | Agent 循环改造后的基线 |
 
 > 用例总数包含 `@Disabled` 的 5 个手工工具方法，所以「执行数」比总数少 5。
@@ -287,3 +296,16 @@ mvn test -Pintegration # 只跑 @Tag("integration")，需要 Docker
 mysql -uroot -proot xiangli < tools/e2e/seed.sql
 cd tools/e2e; npm install; node pagination.js after
 ```
+---
+
+## 11. 运行时验证（T-03）
+
+验证「工具循环确实由框架 + TracedToolCallingManager 驱动」，而不是只有单测的 mock：
+
+| 检查 | 证据 |
+|---|---|
+| 启动日志 | `c.x.m.ai.agent.AiToolCallingConfig : 工具循环由框架驱动：已注册 TracedToolCallingManager` |
+| 真实 Agent 请求 | `mode=agent` 问「店铺 2 详情」：`steps` 含 `第 1 次工具调用：shopDetail({"shopId": 2}) → 麦当劳(桂林西城南路餐厅)｜…`，`links` 含该店 |
+| 全量构建 | `mvn -B -q clean package`：exit 0，50.3s，产物 `xiangli-0.0.1-SNAPSHOT.jar` 69.9 MB |
+
+> 该请求走真实 DeepSeek Key（`tools/run-with-ai-key.ps1`），不是无 Key 的演示分支。

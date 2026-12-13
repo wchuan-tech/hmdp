@@ -92,9 +92,8 @@ mvn test -Dtest=OrderStateMachineTest      # 只跑订单状态机
 |---|---:|---|
 | `OrderStateMachineTest` | 10 | 订单 6 状态迁移、余额扣减、库存回补、并发幂等 |
 | `AmapPlaceParserTest` / `AmapShopMapperTest` | 7 | 高德 POI 解析与字段映射 |
-| `XiangliApplicationTests` | — | 已 `@Disabled`：手工数据准备工具，会写真实库 |
 
-集成测试跑在独立库 `xiangli_test`（由 Flyway 建表）+ 本机 Redis 上，
+集成测试跑在独立库 `xiangli_test`（由 Flyway 建表）+ 本机 Redis 上（容器化用例见 docs/testing.md），
 数据用固定 id `990001`，每个用例前后自动清理，不影响开发库。
 ## Docker Compose 部署
 

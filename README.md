@@ -81,6 +81,8 @@
 
 ## 自动化测试
 
+测试分层、用例清单、执行数据与覆盖率见 **[docs/testing.md](docs/testing.md)**（含回归 3 轮记录）。
+
 ```powershell
 mvn test                                   # 全量（22 个用例，约 35 秒）
 mvn test -Dtest=OrderStateMachineTest      # 只跑订单状态机

@@ -1,0 +1,180 @@
+# 测试报告：单元 / 集成 / 回归
+
+> 记录时间：2026-12-13
+> 环境：Windows 11 / JDK 21.0.11 / Spring Boot 3.5.16 / Maven（系统安装）/ MySQL 8.4 / Redis 7.4.9
+> 代码基线：`57adf54`（Agent 循环交给框架 tool calling）+ 本文件的 10 个路由用例
+
+---
+
+## 1. 测试分层
+
+| 层次 | 定义 | 依赖 | 数量 |
+|---|---|---|---|
+| 单元测试 | 只测一个类，外部依赖全部 mock 或内存实现 | 无（不启 Spring） | 51 |
+| 集成测试 | `@SpringBootTest`，真实 MySQL（`xiangli_test`）+ 真实 Redis | MySQL + Redis | 11 |
+| 冒烟测试 | 启动完整 Web 上下文，打一次 `/ai/chat`，确认无 Key 时降级 | MySQL + Redis | 1（含在集成 11 里） |
+| 回归测试 | 连续多轮跑全量，确认结果与耗时稳定 | 同上 | 3 轮 |
+
+「回归」在本项目里不是单独一套用例，而是**把全量重复执行、比对失败数与耗时**：
+AI 链路改动频繁，一次绿灯不代表稳定，所以记录连续 3 轮的数据。
+
+---
+
+## 2. 测试清单
+
+### 2.1 单元测试（51）
+
+| 测试类 | 用例 | 耗时* | 覆盖什么 |
+|---|---:|---:|---|
+| `AiIntentRouterTest` | 10 | 0.010s | 三种路由的判定规则、前端 `mode` 优先级、大小写、未知 mode、空输入 |
+| `AgentLoopFlowTest` | 6 | 3.506s | 编排层：直接回答、工具执行后的轨迹、空回答回落、调用失败上抛、并发隔离 |
+| `TracedToolCallingManagerTest` | 6 | 0.065s | 框架钩子：轨迹记录、超限终止指令、二次超限抛 `TOOL_LIMIT`、工具异常转文本、无 trace 透传、超时 |
+| `AiToolRegistryTest` | 5 | 1.044s | 本地 + MCP 工具合并、重名加 `mcp_` 前缀、总数上限 20、MCP 异常转文本 |
+| `AiChatMemoryTest` | 5 | 0.009s | 窗口截断、LRU 淘汰、内容清洗、清空、空 id |
+| `AmapShopMapperTest` | 4 | 0.035s | 高德 POI → 实体字段映射 |
+| `ShopVectorIndexerTest` | 4 | 0.581s | 索引构建、语义排序、增量删除、embedding 异常降级 |
+| `AiServiceImplMemoryTest` | 4 | 0.050s | 记忆写入时机：成功写、降级不写、未开启不写、空问题不写 |
+| `AiServiceImplSemanticTest` | 4 | 0.052s | 语义补位：命中≥3 不走向量、去重合并、封顶 5、看单店不补位 |
+| `AmapPlaceParserTest` | 3 | 0.659s | 高德地址/商圈文本解析 |
+
+\* 耗时为含 JaCoCo agent 的单轮测量，不含 JVM 启动。
+
+### 2.2 集成与冒烟（11 执行 + 5 跳过）
+
+| 测试类 | 用例 | 耗时 | 覆盖什么 |
+|---|---:|---:|---|
+| `OrderStateMachineTest` | 10 | 6.361s | 订单 6 状态迁移、余额扣减、库存回补、退款幂等、8 线程并发支付幂等 |
+| `AiChatFallbackSmokeTest` | 1 | 9.816s | 完整 Web 上下文启动 + 无 Key 时 `/ai/chat` 返回 `fallback=true` |
+| `XiangliApplicationTests` | 5 | — | **已 `@Disabled`**：手工造数工具，会写真实库与 Redis，不作为自动化测试执行 |
+
+集成测试跑在独立库 `xiangli_test`（Flyway 建表）+ 本机 Redis，
+数据用固定 id `990001`，每个用例前后清理。
+
+---
+
+## 3. 执行结果
+
+### 3.1 全量（回归 3 轮）
+
+```
+mvn -q test
+```
+
+| 轮次 | 退出码 | 用例 | 失败 | 错误 | 跳过 | 耗时 |
+|---|---|---:|---:|---:|---:|---:|
+| 1 | 0 | 67 | 0 | 0 | 5 | 25.2s |
+| 2 | 0 | 67 | 0 | 0 | 5 | 24.7s |
+| 3 | 0 | 67 | 0 | 0 | 5 | 25.0s |
+
+- 67 个用例 = 62 执行 + 5 跳过（`@Disabled` 的手工造数工具）
+- 三轮耗时波动 **±0.5s（约 2%）**，无偶发失败
+
+### 3.2 分层执行
+
+| 范围 | 命令 | 用例 | 耗时 |
+|---|---|---:|---:|
+| 只跑单元 | `mvn -q "-Dtest=!XiangliApplicationTests,!OrderStateMachineTest,!AiChatFallbackSmokeTest" test` | 51 | 11.6s |
+| 只跑集成 | `mvn -q "-Dtest=OrderStateMachineTest,AiChatFallbackSmokeTest" test` | 11 | 24.1s |
+| 打包 | `mvn -q -DskipTests package` | — | 产出 69.9 MB jar |
+
+集成测试单独跑几乎和全量一样慢——时间都花在启动 Spring 上下文与建连上，不在断言上。
+
+### 3.3 覆盖率（JaCoCo 0.8.12，临时执行，未改动 pom）
+
+```
+mvn -q org.jacoco:jacoco-maven-plugin:0.8.12:prepare-agent test \
+      org.jacoco:jacoco-maven-plugin:0.8.12:report
+```
+
+| 指标 | 覆盖 | 说明 |
+|---|---:|---|
+| 行覆盖 | **31.6%**（961 / 3076） | 全项目 |
+| 分支覆盖 | **23.6%**（314 / 1385） | 全项目 |
+| 指令覆盖 | 32.8% | 全项目 |
+
+AI 模块按包拆分：
+
+| 包 | 行覆盖 | 说明 |
+|---|---:|---|
+| `ai.router` | **97.7%** | 纯规则，新增用例后接近全覆盖 |
+| `ai.memory` | **90.5%** | LRU / 窗口 / 清洗都有用例 |
+| `ai.embedding` | 66.8% | 索引与检索主路径覆盖；真实 HTTP 调用未覆盖 |
+| `ai.dto` | 55.6% | record 的 getter 为主 |
+| `ai.agent` | 48.4% | 编排与钩子覆盖好；`AgentTrace`、`AiToolBox` 部分分支未覆盖 |
+| `ai`（根：AiClient/AiProperties/AiHealthIndicator） | 26.5% | `AiClient` 需要真实 HTTP，单测只到 mock 边界 |
+| `ai.mcp` | 25.4% | 只覆盖了适配器的改名/异常与合并；连接建立未覆盖（需要外部进程） |
+| `ai.controller` | 14.3% | 只有冒烟测试打了一个接口 |
+| `ai.service.impl` | 14.9% | `AiServiceImpl` 328 行，只有 `mergeSemantic` / `remember` 两个辅助方法被直接测到 |
+
+---
+
+## 4. 覆盖缺口与原因（不粉饰）
+
+| 缺口 | 原因 | 是否值得补 |
+|---|---|---|
+| `AiServiceImpl.chat()` 主流程（检索 + 路由分发） | 依赖 10+ 个协作者，构造成本高；行为已由各子流程的用例间接覆盖 | 可补，但收益低于维护成本 |
+| `AiClient` 真实 HTTP | 需要外部模型服务，单测只能到异常包装边界 | 不适合自动化，靠手测 |
+| `McpToolProvider` 连接建立 | 需要真实子进程；已用 demo server 手测 | 手测覆盖 |
+| Controller 层 | 只有冒烟测试打了一个接口 | 可补 `@WebMvcTest`，优先级低 |
+| 全部工具类（`RegexUtils`、`PasswordEncoder` 等） | 非本次改动范围 | 后续按需 |
+
+**结论**：覆盖率数字不高，但**改动集中的 AI 链路覆盖是有的**——router 97.7%、memory 90.5%，
+agent 编排 + 钩子有 16 个用例。全项目 31.6% 主要被大量未测试的 CRUD/配置类拉低。
+
+---
+
+## 5. 环境前置（踩过的坑）
+
+集成测试需要 **MySQL 3306 和 Redis 6379 都在运行**。
+
+本次第一次执行全量时 Redis 未启动，结果：
+
+```
+用例=67 失败=0 错误=11 跳过=5
+java.lang.IllegalStateException: Failed to load ApplicationContext
+```
+
+11 个错误全部来自两个 `@SpringBootTest`（`OrderStateMachineTest` + `AiChatFallbackSmokeTest`）。
+启动 Redis 后立即恢复全绿。**不是代码问题，是环境前置没满足。**
+
+启动方式：
+
+```powershell
+# Redis（本机 Windows 版）
+Start-Process C:\develop\Redis\redis-server.exe C:\develop\Redis\redis.conf -WorkingDirectory C:\develop\Redis
+
+# MySQL 需已在 3306 监听；测试库 xiangli_test 由 Flyway 自动建
+```
+
+---
+
+## 6. 复现命令
+
+```powershell
+cd C:\develop\Git\Reposity\xiangli\xiangli
+
+# 全量（含集成，需 MySQL + Redis）
+mvn -q test
+
+# 只跑单元（无外部依赖）
+mvn -q "-Dtest=!XiangliApplicationTests,!OrderStateMachineTest,!AiChatFallbackSmokeTest" test
+
+# 只跑集成
+mvn -q "-Dtest=OrderStateMachineTest,AiChatFallbackSmokeTest" test
+
+# 覆盖率（不改 pom）
+mvn -q org.jacoco:jacoco-maven-plugin:0.8.12:prepare-agent test `
+      org.jacoco:jacoco-maven-plugin:0.8.12:report
+# 报告：target/site/jacoco/index.html
+```
+
+---
+
+## 7. 变更记录
+
+| 日期 | 用例总数 | 执行 | 失败 | 行覆盖 | 备注 |
+|---|---:|---:|---:|---:|---|
+| 2026-12-13 | 67 | 62 | 0 | 31.6% | 新增 `AiIntentRouterTest`（10）；连续 3 轮回归 |
+| 2026-12-12 | 57 | 52 | 0 | 31.2% | Agent 循环改造后的基线 |
+
+> 用例总数包含 `@Disabled` 的 5 个手工工具方法，所以「执行数」比总数少 5。

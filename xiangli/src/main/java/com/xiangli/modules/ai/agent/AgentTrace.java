@@ -58,6 +58,26 @@ public class AgentTrace {
         steps.add("模型给出最终回答");
     }
 
+    /** 追加一条说明（例如「工具预算耗尽，用已查数据兜底」） */
+    public synchronized void addNote(String note) {
+        steps.add(note);
+    }
+
+    /**
+     * 工具预算耗尽时的兜底回答。
+     * <p>
+     * 关键点：**已经查到的数据不能丢**。上限/超时不是「没查到」，
+     * 而是「查到了但没来得及让模型总结」，所以把最后一条工具结果直接交给用户，
+     * 并说明原因；店铺链接仍由 shops 生成。
+     */
+    public synchronized String partialAnswer(String reason) {
+        String observation = lastObservationLine();
+        if (StrUtil.isBlank(observation)) {
+            return "这次没能查完（" + reason + "），换个更具体的问题再试试？";
+        }
+        return "已经查到一些信息，但" + reason + "，先给你目前的结果：\n" + observation;
+    }
+
     public synchronized boolean overLimit() {
         return toolCalls >= maxToolCalls;
     }

@@ -2,6 +2,7 @@ package com.xiangli.modules.ai.agent;
 
 import cn.hutool.core.util.StrUtil;
 import com.xiangli.modules.ai.AiClient;
+import com.xiangli.modules.ai.AiException;
 import com.xiangli.modules.ai.AiProperties;
 import com.xiangli.modules.ai.dto.ChatMessage;
 import lombok.extern.slf4j.Slf4j;
@@ -79,12 +80,35 @@ public class AgentLoopFlow {
         toolContext.put(AiToolBox.SHOPS_KEY, trace.shops());
 
         List<Map<String, String>> payload = buildPayload(history, context, maxToolCalls);
-        ChatResponse response = aiClient.chatWithTools(payload, callbacksSupplier.get(), toolContext);
+        ChatResponse response;
+        try {
+            response = aiClient.chatWithTools(payload, callbacksSupplier.get(), toolContext);
+        } catch (AiException e) {
+            String reason = budgetReason(e.getCode());
+            if (reason == null) {
+                throw e;
+            }
+            // 上限/超时不是「没查到」：已经查到的结果要交给用户，不能整段丢掉
+            log.warn("工具预算耗尽（{}），改用已查到的数据回答", e.getCode());
+            trace.addNote("工具预算耗尽，用已查到的数据兜底");
+            return new FlowResult(trace.partialAnswer(reason), trace.steps(), trace.shops());
+        }
 
         String text = response == null || response.getResult() == null
                 ? null : response.getResult().getOutput().getText();
         trace.addFinalStep();
         return new FlowResult(resolveReply(text, trace), trace.steps(), trace.shops());
+    }
+
+    /** 把工具预算类错误翻译成给用户看的原因；不是预算问题返回 null（继续上抛） */
+    private static String budgetReason(String code) {
+        if ("TOOL_LIMIT".equals(code)) {
+            return "工具调用次数到上限了";
+        }
+        if ("TOOL_TIMEOUT".equals(code)) {
+            return "查询耗时超出预算";
+        }
+        return null;
     }
 
     /** 模型答空时依次回落：最后一轮工具结果首行 → 固定兜底文案 */

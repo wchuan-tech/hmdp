@@ -155,6 +155,42 @@ class AgentLoopFlowTest {
         }
     }
 
+    @Test
+    @DisplayName("⑦ 工具次数超限：不抛错，已查到的结果仍返回给用户")
+    void tool_limit_reuses_collected_data() {
+        when(aiClient.chatWithTools(anyList(), anyList(), anyMap())).thenAnswer(invocation -> {
+            Map<String, Object> context = invocation.getArgument(2);
+            AgentTrace trace = (AgentTrace) context.get(AgentTrace.KEY);
+            trace.record("hotBlogs", "{}", "查到大唐不夜城等 5 家店");
+            shops(context).add(shop(7L));
+            throw new AiException("工具调用次数超过上限", "TOOL_LIMIT");
+        });
+
+        FlowResult result = flow.run(ask(), "");
+
+        assertTrue(result.reply().contains("工具调用次数到上限"), "应说明预算耗尽的原因");
+        assertTrue(result.reply().contains("大唐不夜城"), "已查到的数据必须保留");
+        assertEquals(1, result.shops().size(), "店铺链接不能丢");
+        assertEquals(7L, result.shops().get(0).getId());
+        assertTrue(result.steps().contains("工具预算耗尽，用已查到的数据兜底"));
+    }
+
+    @Test
+    @DisplayName("⑧ 工具超时：同样用已查数据兜底，而不是整段丢弃")
+    void tool_timeout_reuses_collected_data() {
+        when(aiClient.chatWithTools(anyList(), anyList(), anyMap())).thenAnswer(invocation -> {
+            Map<String, Object> context = invocation.getArgument(2);
+            AgentTrace trace = (AgentTrace) context.get(AgentTrace.KEY);
+            trace.record("shopDetail", "{\"shopId\":1}", "店1：评分 4.5，人均 60 元");
+            throw new AiException("工具调用超出耗时预算", "TOOL_TIMEOUT");
+        });
+
+        FlowResult result = flow.run(ask(), "");
+
+        assertTrue(result.reply().contains("查询耗时超出预算"));
+        assertTrue(result.reply().contains("店1"));
+    }
+
     // ---------------------------------------------------------------- 辅助
 
     private List<ChatMessage> ask() {

@@ -1,5 +1,7 @@
 # 测试报告：单元 / 集成 / 回归
 
+> 最后核对：2026-12-13
+
 > 记录时间：2026-12-13
 > 环境：Windows 11 / JDK 21.0.11 / Spring Boot 3.5.16 / Maven（系统安装）/ MySQL 8.4 / Redis 7.4.9
 > 代码基线：`57adf54`（Agent 循环交给框架 tool calling）+ 本文件的 10 个路由用例
@@ -88,11 +90,11 @@ mvn -q org.jacoco:jacoco-maven-plugin:0.8.12:prepare-agent test \
 
 | 指标 | 覆盖 | 说明 |
 |---|---:|---|
-| 行覆盖 | **31.6%**（961 / 3076） | 全项目 |
-| 分支覆盖 | **23.6%**（314 / 1385） | 全项目 |
-| 指令覆盖 | 32.8% | 全项目 |
+| 行覆盖 | **34.1%**（1060 / 3104） | 全项目，阶段 4 拆分后重测 |
+| 分支覆盖 | **27.7%**（386 / 1393） | 全项目，阶段 4 拆分后重测 |
+| 指令覆盖 | — | 本轮未单独测量 |
 
-AI 模块按包拆分：
+AI 模块按包拆分（下表是阶段 4 拆分**前**的测量，类被拆开后百分比不再可比）：
 
 | 包 | 行覆盖 | 说明 |
 |---|---:|---|
@@ -174,7 +176,7 @@ mvn -q org.jacoco:jacoco-maven-plugin:0.8.12:prepare-agent test `
 
 | 日期 | 用例总数 | 执行 | 失败 | 行覆盖 | 备注 |
 |---|---:|---:|---:|---:|---|
-| 2026-12-13 | 73 | 62（+6 集成单独跑） | 0 | 31.6% | 新增 `AiIntentRouterTest`（10）与 6 个 Testcontainers 集成用例；连续 3 轮回归 |
+| 2026-12-13 | 85 | 74（默认）+ 6（集成） | 0 | 34.1% / 27.7% | 新增 `AiIntentRouterTest`（10）、6 个 Testcontainers 集成用例、拆分 `AiServiceImpl` 后补 20 个纯函数用例（净增 12） |
 | 2026-12-12 | 57 | 52 | 0 | 31.2% | Agent 循环改造后的基线 |
 
 > 用例总数包含 `@Disabled` 的 5 个手工工具方法，所以「执行数」比总数少 5。
@@ -225,3 +227,22 @@ mvn test -Pintegration # 只跑 @Tag("integration")，需要 Docker
 
 `OrderStateMachineTest` 仍跑在本机 MySQL/Redis（未迁移到容器），
 它和新增的 5 个场景是互补的：状态机测单条订单的迁移，这里测并发与安全边界。
+---
+
+## 9. 阶段 4 拆分后的测试补充
+
+`AiServiceImpl` 从 748 行拆成 8 个类后，新增 6 个纯函数测试类（20 个用例），
+同时删掉了两个引用旧私有方法的测试（`AiServiceImplMemoryTest` / `AiServiceImplSemanticTest`），
+用例净增 12 个：
+
+| 测试类 | 用例 | 覆盖 |
+|---|---:|---|
+| `AiConversationSupportTest` | 4 | 截断、10 条上限、角色归一、最新用户发言、记忆合并去重 |
+| `AiChatOrchestratorTest` | 4 | 记忆写入时机（成功写、降级不写、未开启不写、空问题不写） |
+| `AiRetrievalServiceTest` | 5 | `firstHit` 忽略大小写、语义补位三条边界 |
+| `AiReplyAssemblerTest` | 2 | sources 去重保序、links 按 id 去重 |
+| `AiPromptFactoryTest` | 2 | `score10` 边界、单店上下文 |
+| `AiDraftServiceTest` | 3 | JSON 前后带解释、标题截断、非 JSON 容错 |
+
+行为等价的证据是**结构 diff**：无 Key 模式下 6 条固定输入，改造前后响应字节完全一致
+（见 `temp/baseline` 与 `temp/after2`，均为临时目录，不入库）。

@@ -1,4 +1,4 @@
-package com.xiangli.modules.ai.agent;
+package com.xiangli.modules.ai.json;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -6,21 +6,24 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
- * 解析规划输出的 JSON（只有 Plan-And-Execute 在用）。
+ * 从模型输出里抠 JSON 的公共工具。
  * <p>
- * 模型经常在 JSON 外面包一层 ```json 或加一段“好的，我来…”，
- * 所以这里只做一件事：从左花括号起截到匹配的右花括号为止，再交给 Jackson。
- * 解析失败返回 null，调用方据此走“把原文当回答”的兜底。
+ * 之前有两份实现：{@code AiServiceImpl.extractJson}（取首尾大括号）和
+ * {@code PlanJson.extract}（逐个字符配平、能正确处理字符串里的括号与转义）。
+ * 这里统一保留后者——前者遇到正文里带 {@code }} 的句子会截歪。
  */
 @Slf4j
 @Component
 @RequiredArgsConstructor
-public class PlanJson {
+public class JsonExtractor {
 
     private final ObjectMapper objectMapper;
 
-    /** 提取并解析 JSON；失败返回 null */
+    /** 提取并解析第一个 JSON 对象；失败返回 null */
     public JsonNode tryParse(String text) {
         String json = extract(text);
         if (json == null) {
@@ -34,7 +37,7 @@ public class PlanJson {
         }
     }
 
-    /** 截取第一个 { 到与之配对的 } */
+    /** 截取第一个 { 到与之配对的 }，跳过字符串内的括号与转义 */
     public static String extract(String text) {
         if (text == null) {
             return null;
@@ -70,5 +73,19 @@ public class PlanJson {
             }
         }
         return null;
+    }
+
+    /** 读 JSON 数组里的非空字符串，用于 pros / cons */
+    public List<String> readStringArray(JsonNode node) {
+        List<String> list = new ArrayList<>();
+        if (node != null && node.isArray()) {
+            node.forEach(item -> {
+                String text = item.asText("").trim();
+                if (!text.isEmpty()) {
+                    list.add(text);
+                }
+            });
+        }
+        return list;
     }
 }

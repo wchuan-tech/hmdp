@@ -1,5 +1,7 @@
 # Docker Compose 部署
 
+> 最后核对：2026-12-13
+
 > 目标：一条命令起完整环境（MySQL + Redis + 应用 + Nginx），
 > 不依赖本机已装的 MySQL / Redis / nginx。
 

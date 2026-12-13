@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.xiangli.modules.ai.AiClient;
 import com.xiangli.modules.ai.AiProperties;
 import com.xiangli.modules.ai.dto.ChatMessage;
+import com.xiangli.modules.ai.json.JsonExtractor;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -55,7 +56,7 @@ public class PlanExecuteFlow {
 
     private final AiClient aiClient;
     private final AiProperties properties;
-    private final PlanJson planJson;
+    private final JsonExtractor jsonExtractor;
 
     /**
      * 执行 Plan-And-Execute。
@@ -127,7 +128,7 @@ public class PlanExecuteFlow {
     }
 
     private List<String> parsePlan(String raw, int maxSteps) {
-        JsonNode node = planJson.tryParse(raw);
+        JsonNode node = jsonExtractor.tryParse(raw);
         if (node == null) {
             return List.of();
         }

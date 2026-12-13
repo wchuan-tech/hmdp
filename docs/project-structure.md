@@ -1,5 +1,7 @@
 # 项目目录结构
 
+> 最后核对：2026-12-13
+
 > 本文说明 `com.xiangli` 的包结构与分层约定。
 > 重构前的备份在 `_backup-restructure-*` 目录，恢复方法见文末。
 
@@ -61,7 +63,33 @@ modules/<模块>
 | `content` | 探店笔记、笔记评论、店铺评价 | `BlogServiceImpl`、`BlogCommentsServiceImpl` |
 | `social` | 关注/粉丝、共同关注 | `FollowServiceImpl` |
 | `order` | 优惠券、秒杀、订单状态机 | `VoucherOrderServiceImpl`、`OrderCanceler`、`OrderRefunder` |
-| `ai` | AI 对话、笔记草稿、店铺点评摘要 | `AiServiceImpl`、`AiClient` |
+| `ai` | AI 对话、笔记草稿、店铺点评摘要 | `AiChatOrchestrator`、`AiDraftService`、`AiSummaryService`、`AiClient` |
+
+## 3.1 ai 模块（阶段 4 拆分后）
+
+````
+modules/ai
+├── controller/            AiController（URL 与返回结构未变）
+├── service/IAiService     对外接口（未改）
+├── service/impl/AiServiceImpl   薄门面：只做委托
+├── chat/
+│   ├── AiChatOrchestrator     对话编排：准备上下文 → 选路 → 执行 → 组装（chat 29 行）
+│   ├── AiConversationSupport  历史清洗、会话记忆读取
+│   └── AiReplyAssembler       链接与 sources 组装
+├── retrieval/AiRetrievalService  关键词表、区域/品类抽取、语义补位
+├── prompt/AiPromptFactory        全部 prompt 文本与评分换算
+├── draft/AiDraftService          笔记草稿生成与解析
+├── summary/AiSummaryService      评价摘要、缓存
+├── json/JsonExtractor            JSON 截取/解析（合并了原来两份实现）
+├── agent/                        AgentLoopFlow / TracedToolCallingManager / AgentTrace
+├── memory/                       会话记忆
+├── embedding/                    向量索引
+├── mcp/                          MCP 工具接入
+└── router/                       意图路由
+````
+
+`AiServiceImpl` 从 748 行降到 59 行，只保留 5 个委托方法；
+`chat` 从 106 行降到 29 行（prepare / assemble 各自独立）。
 
 模块之间的依赖（箭头表示 import）：
 

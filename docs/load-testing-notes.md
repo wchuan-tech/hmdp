@@ -1,5 +1,7 @@
 # 压测笔记（Load Testing Notes）
 
+> 最后核对：2026-12-13
+
 > 整理自本项目（xiangli 优惠券秒杀模块）的压测实践。
 > 配套数据见 [秒杀压测与优化对比](./seckill-benchmark.md)。
 

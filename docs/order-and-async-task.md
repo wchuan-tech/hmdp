@@ -1,5 +1,7 @@
 # 订单模块设计：状态机、可靠异步与余额支付
 
+> 最后核对：2026-12-13
+
 > 适用代码：`modules/order/**`、`infrastructure/task/**`、`tools/sql/{async-task,payment}.sql`
 >
 > 本文既是设计说明，也是踩坑记录。所有数字都来自本项目的实测，不是估算。

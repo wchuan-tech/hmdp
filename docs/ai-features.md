@@ -1,5 +1,7 @@
 # AI 能力（助手对话 / 探店文案 / 评价摘要）
 
+> 最后核对：2026-12-13
+
 > 三个场景：**右下角助手小窗对话**、**写笔记时生成草稿**、**把店铺评价汇总成优点/槽点**。
 > 走 OpenAI 兼容的 `/chat/completions` 协议，默认接 DeepSeek，换 OpenAI / 通义 / 本地
 > vLLM 只改 `base-url` 和 `model`。
@@ -604,7 +606,23 @@ com.xiangli.modules.ai
 
 com.xiangli.modules.ai.service
 ├── IAiService
-└── impl/AiServiceImpl  # 检索、路由分发、提示词、解析、降级、缓存
+└── impl/AiServiceImpl  # 薄门面：5 个方法全部委托
+
+com.xiangli.modules.ai.chat
+├── AiChatOrchestrator  # 对话编排（chat 29 行：prepare / assemble）
+├── AiConversationSupport # 历史清洗 + 会话记忆读取
+└── AiReplyAssembler    # 链接与 sources 组装
+
+com.xiangli.modules.ai.retrieval
+└── AiRetrievalService  # 关键词表、区域/品类抽取、语义补位
+
+com.xiangli.modules.ai.prompt
+└── AiPromptFactory     # prompt 文本、score10、draft/summary 提示词
+
+com.xiangli.modules.ai.draft / summary / json
+├── AiDraftService      # 草稿生成与解析
+├── AiSummaryService    # 评价摘要与缓存
+└── JsonExtractor       # 统一的 JSON 截取/解析
 
 com.xiangli.modules.ai.controller.AiController
 ```

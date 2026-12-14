@@ -1,16 +1,13 @@
 package com.xiangli.modules.social.service.impl;
 
-import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.util.StrUtil;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.xiangli.common.result.Result;
-import com.xiangli.modules.user.dto.UserDTO;
 import com.xiangli.modules.social.entity.Follow;
-import com.xiangli.modules.user.entity.User;
 import com.xiangli.modules.social.mapper.FollowMapper;
 import com.xiangli.modules.social.service.IFollowService;
-import com.xiangli.modules.user.service.IUserService;
+import com.xiangli.modules.user.service.UserProfileQuery;
 import com.xiangli.common.context.UserHolder;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -18,15 +15,13 @@ import org.springframework.stereotype.Service;
 
 import jakarta.annotation.Resource;
 import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import static com.xiangli.common.constant.RedisConstants.FOLLOW_KEY;
@@ -44,7 +39,7 @@ public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow> impleme
     private StringRedisTemplate stringRedisTemplate;
 
     @Resource
-    private IUserService userService;
+    private UserProfileQuery userProfiles;
 
     @Override
     public Result follow(Long followUserId, Boolean isFollow) {
@@ -98,12 +93,12 @@ public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow> impleme
 
     @Override
     public Result queryFollows(Long userId, Integer size, String lastTime, Long lastId) {
-        return queryPage(userId, "user_id", "follow_user_id", size, lastTime, lastId);
+        return queryPage(userId, "user_id", Follow::getFollowUserId, size, lastTime, lastId);
     }
 
     @Override
     public Result queryFans(Long userId, Integer size, String lastTime, Long lastId) {
-        return queryPage(userId, "follow_user_id", "user_id", size, lastTime, lastId);
+        return queryPage(userId, "follow_user_id", Follow::getUserId, size, lastTime, lastId);
     }
 
     /**
@@ -119,7 +114,7 @@ public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow> impleme
      * @param lastTime    上一页最后一条的 create_time，首页传 null
      * @param lastId      上一页最后一条的 id，首页传 null
      */
-    private Result queryPage(Long userId, String ownerField, String targetField,
+    private Result queryPage(Long userId, String ownerField, Function<Follow, Long> targetId,
                              Integer size, String lastTime, Long lastId) {
         int limit = clampSize(size);
 
@@ -138,10 +133,7 @@ public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow> impleme
         boolean hasMore = rows.size() > limit;
         List<Follow> page = hasMore ? rows.subList(0, limit) : rows;
 
-        boolean fans = "follow_user_id".equals(ownerField);
-        List<Long> ids = page.stream()
-                .map(f -> fans ? f.getUserId() : f.getFollowUserId())
-                .collect(Collectors.toList());
+        List<Long> ids = page.stream().map(targetId).toList();
 
         String nextCursor = null;
         if (hasMore && !page.isEmpty()) {
@@ -150,7 +142,7 @@ public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow> impleme
         }
 
         Map<String, Object> data = new LinkedHashMap<>(4);
-        data.put("records", toUserDTOs(ids));
+        data.put("records", userProfiles.inOrder(ids));
         data.put("hasMore", hasMore);
         data.put("nextCursor", nextCursor);
         return Result.ok(data);
@@ -168,23 +160,6 @@ public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow> impleme
             return DEFAULT_PAGE_SIZE;
         }
         return Math.min(size, MAX_PAGE_SIZE);
-    }
-
-    private List<UserDTO> toUserDTOs(List<Long> ids) {
-        if (ids == null || ids.isEmpty()) {
-            return Collections.emptyList();
-        }
-        List<Long> distinctIds = new ArrayList<>(new LinkedHashSet<>(ids));
-        Map<Long, User> userMap = userService.listByIds(distinctIds).stream()
-                .collect(Collectors.toMap(User::getId, user -> user));
-        List<UserDTO> result = new ArrayList<>(distinctIds.size());
-        for (Long id : distinctIds) {
-            User user = userMap.get(id);
-            if (user != null) {
-                result.add(BeanUtil.copyProperties(user, UserDTO.class));
-            }
-        }
-        return result;
     }
 
     /** 共同关注最多返回多少条：交集可能几十万，全量 IN 查询会拖垮数据库 */
@@ -207,13 +182,6 @@ public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow> impleme
                 .limit(COMMON_LIMIT)
                 .collect(Collectors.toList());
 
-        Map<Long, User> userMap = userService.listByIds(ids).stream()
-                .collect(Collectors.toMap(User::getId, user -> user));
-        List<UserDTO> users = ids.stream()
-                .map(userMap::get)
-                .filter(Objects::nonNull)
-                .map(user -> BeanUtil.copyProperties(user, UserDTO.class))
-                .collect(Collectors.toList());
-        return Result.ok(users);
+        return Result.ok(userProfiles.inOrder(ids));
     }
 }

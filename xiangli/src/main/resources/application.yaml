@@ -24,7 +24,17 @@ spring:
     # 本地高德 Key 放在仓库根目录、不提交；文件不存在时自动忽略。
     # 环境变量 XIANGLI_AMAP_KEY 仍可覆盖文件里的默认值。
     import: optional:file:${XIANGLI_AMAP_KEY_FILE:../xiangli-amap-key.yaml}
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: 6MB
+      resolve-lazily: true
   datasource:
+    hikari:
+      maximum-pool-size: ${XIANGLI_DB_POOL_SIZE:16}
+      minimum-idle: 2
+      connection-timeout: 2000
+      validation-timeout: 1000
     driver-class-name: com.mysql.cj.jdbc.Driver
     url: jdbc:mysql://127.0.0.1:3306/xiangli?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true
     username: root
@@ -45,9 +55,13 @@ spring:
       # 如需切回虚拟机：host 改成 192.168.88.128，并补一行 password: 123321
       host: 127.0.0.1
       port: 6379
+      connect-timeout: 1s
+      # 必须大于下方 Stream 的阻塞读时间（默认 1 秒）。
+      timeout: 2s
       lettuce:
         pool:
           # 压测时 500 并发只有 10 个连接，请求全在等连接 -> 单请求 RT 从 2ms 涨到 160ms+
+          max-wait: 500ms
           max-active: 100
           max-idle: 100
           min-idle: 10
@@ -148,6 +162,7 @@ xiangli:
     # 重建索引的 token；配了就必须带 X-Reindex-Token 请求头
     reindex-token: ${XIANGLI_REINDEX_TOKEN:}
   seckill:
+    max-stream-length: ${XIANGLI_ORDER_BACKLOG:50000}
     consumer-threads: 4
     batch-size: 10
     poll-block-seconds: 1

@@ -1,12 +1,8 @@
 package com.xiangli.modules.ai.embedding;
 
 import cn.hutool.core.util.StrUtil;
-import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xiangli.modules.shop.entity.Shop;
-import com.xiangli.modules.shop.entity.ShopType;
 import com.xiangli.modules.shop.service.IShopService;
-import com.xiangli.modules.shop.service.IShopTypeService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.document.Document;
@@ -16,22 +12,18 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
 import jakarta.annotation.PreDestroy;
-import java.io.File;
-import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 店铺向量索引：建索引 + 语义检索。
@@ -51,15 +43,12 @@ import java.util.concurrent.TimeoutException;
 @RequiredArgsConstructor
 public class ShopVectorIndexer {
 
-    private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
-    private static final String DOC_ID_PREFIX = "shop-";
     private static final double SIMILARITY_THRESHOLD = 0.45;
 
     private final ObjectProvider<SimpleVectorStore> vectorStoreProvider;
     private final EmbeddingProperties properties;
     private final IShopService shopService;
-    private final IShopTypeService shopTypeService;
-    private final ObjectMapper objectMapper;
+    private final ShopIndexWriter writer;
 
     /** 建索引专用单线程：同一时刻只允许一个重建任务，且超时后接口不跟着挂住 */
     private final ExecutorService indexExecutor = Executors.newSingleThreadExecutor(runnable -> {
@@ -68,7 +57,7 @@ public class ShopVectorIndexer {
         return thread;
     });
 
-    private final java.util.concurrent.atomic.AtomicBoolean indexRunning = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private final AtomicBoolean indexRunning = new AtomicBoolean(false);
 
     /** 检索专用线程池：超时要能放弃，不能占着 Tomcat 线程 */
     private final ExecutorService lookupExecutor = Executors.newFixedThreadPool(2, runnable -> {
@@ -104,7 +93,7 @@ public class ShopVectorIndexer {
 
         Future<Map<String, Object>> task = indexExecutor.submit(() -> {
             try {
-                return doReindex(limit, store, summary);
+                return writer.writeBatch(limit, store);
             } finally {
                 indexRunning.set(false);
             }
@@ -126,46 +115,6 @@ public class ShopVectorIndexer {
             summary.put("error", e.getMessage());
             return summary;
         }
-    }
-
-    private Map<String, Object> doReindex(int limit, SimpleVectorStore store, Map<String, Object> summary) {
-        int batchLimit = limit > 0 ? Math.min(limit, properties.getIndexBatchLimit()) : properties.getIndexBatchLimit();
-        Meta meta = loadMeta();
-
-        QueryWrapper<Shop> wrapper = new QueryWrapper<>();
-        // 排除压测造的假店，和关键词检索保持一致
-        wrapper.notLike("name", "seedshop");
-        if (StrUtil.isNotBlank(meta.lastUpdateTime)) {
-            wrapper.gt("update_time", meta.lastUpdateTime);
-        }
-        wrapper.orderByAsc("update_time").last("LIMIT " + batchLimit);
-        List<Shop> batch = shopService.list(wrapper);
-
-        Map<Long, String> typeNames = loadTypeNames();
-        if (!batch.isEmpty()) {
-            List<Document> documents = batch.stream().map(shop -> toDocument(shop, typeNames)).toList();
-            store.add(documents);
-            meta.lastUpdateTime = batch.get(batch.size() - 1).getUpdateTime() == null
-                    ? meta.lastUpdateTime
-                    : batch.get(batch.size() - 1).getUpdateTime().format(TIME_FORMAT);
-            for (Shop shop : batch) {
-                meta.shopIds.add(shop.getId());
-            }
-        }
-
-        List<Long> removed = removeMissing(store, meta);
-        meta.shopIds.removeAll(removed);
-        saveMeta(meta);
-        saveStore(store);
-
-        summary.put("enabled", true);
-        summary.put("indexed", batch.size());
-        summary.put("removed", removed.size());
-        summary.put("totalShops", meta.shopIds.size());
-        summary.put("lastUpdateTime", meta.lastUpdateTime);
-        summary.put("hasMore", batch.size() >= batchLimit);
-        log.info("向量索引更新：新增/更新 {}，删除 {}，累计 {}", batch.size(), removed.size(), meta.shopIds.size());
-        return summary;
     }
 
     /**
@@ -216,102 +165,9 @@ public class ShopVectorIndexer {
         }
     }
 
-    private Document toDocument(Shop shop, Map<Long, String> typeNames) {
-        String text = String.format("%s｜%s｜%s｜%s｜评分 %.1f｜人均 %s 元｜%s 条评价｜营业时间 %s",
-                shop.getName(),
-                StrUtil.blankToDefault(shop.getArea(), "商圈未知"),
-                typeNames.getOrDefault(shop.getTypeId(), "未分类"),
-                StrUtil.blankToDefault(shop.getAddress(), "地址未知"),
-                shop.getScore() == null ? 0 : shop.getScore() / 10.0,
-                shop.getAvgPrice() == null ? "未知" : shop.getAvgPrice(),
-                shop.getComments() == null ? 0 : shop.getComments(),
-                StrUtil.blankToDefault(shop.getOpenHours(), "未知"));
-        Map<String, Object> metadata = new HashMap<>();
-        metadata.put("shopId", shop.getId());
-        return new Document(DOC_ID_PREFIX + shop.getId(), text, metadata);
-    }
-
-    private Map<Long, String> loadTypeNames() {
-        Map<Long, String> names = new HashMap<>();
-        try {
-            for (ShopType type : shopTypeService.list()) {
-                names.put(type.getId(), type.getName());
-            }
-        } catch (Exception e) {
-            log.debug("读取店铺分类失败，索引里用「未分类」代替：{}", e.getMessage());
-        }
-        return names;
-    }
-
-    /** 索引里有、库里已经没了的店，从向量库删掉 */
-    private List<Long> removeMissing(SimpleVectorStore store, Meta meta) {
-        if (meta.shopIds.isEmpty()) {
-            return List.of();
-        }
-        List<Long> known = new ArrayList<>(meta.shopIds);
-        Set<Long> existing = new LinkedHashSet<>();
-        int chunk = 500;
-        for (int i = 0; i < known.size(); i += chunk) {
-            List<Long> part = known.subList(i, Math.min(i + chunk, known.size()));
-            for (Shop shop : shopService.listByIds(part)) {
-                existing.add(shop.getId());
-            }
-        }
-        List<Long> missing = known.stream().filter(id -> !existing.contains(id)).toList();
-        if (!missing.isEmpty()) {
-            store.delete(missing.stream().map(id -> DOC_ID_PREFIX + id).toList());
-        }
-        return missing;
-    }
-
-    private Meta loadMeta() {
-        File file = new File(properties.getMetaPath());
-        if (!file.isFile()) {
-            return new Meta();
-        }
-        try {
-            return objectMapper.readValue(file, Meta.class);
-        } catch (Exception e) {
-            log.warn("读取索引水位失败，按首次建索引处理：{}", e.getMessage());
-            return new Meta();
-        }
-    }
-
-    private void saveMeta(Meta meta) {
-        try {
-            File file = new File(properties.getMetaPath());
-            File parent = file.getParentFile();
-            if (parent != null && !parent.exists()) {
-                parent.mkdirs();
-            }
-            objectMapper.writeValue(file, meta);
-        } catch (Exception e) {
-            log.warn("保存索引水位失败：{}", e.getMessage());
-        }
-    }
-
-    private void saveStore(SimpleVectorStore store) {
-        try {
-            File file = new File(properties.getStorePath());
-            File parent = file.getParentFile();
-            if (parent != null && !parent.exists()) {
-                parent.mkdirs();
-            }
-            store.save(file);
-        } catch (Exception e) {
-            log.warn("保存向量库失败：{}", e.getMessage());
-        }
-    }
-
     @PreDestroy
     public void shutdown() {
         lookupExecutor.shutdownNow();
         indexExecutor.shutdownNow();
-    }
-
-    /** 索引水位：上次处理到的 update_time + 已经建过索引的店铺 id */
-    public static class Meta {
-        public String lastUpdateTime;
-        public Set<Long> shopIds = new LinkedHashSet<>();
     }
 }

@@ -7,7 +7,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Range;
 import org.springframework.data.redis.connection.stream.MapRecord;
 import org.springframework.data.redis.connection.stream.PendingMessage;
-import org.springframework.data.redis.connection.stream.RecordId;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
@@ -19,7 +18,6 @@ import java.util.Map;
 
 import static com.xiangli.modules.order.enums.SeckillKeyEnum.ORDER_STREAM;
 import static com.xiangli.modules.order.enums.SeckillKeyEnum.ORDER_STREAM_DLQ;
-import static com.xiangli.modules.order.enums.SeckillKeyEnum.ORDER_STREAM_GROUP;
 
 /**
  * 死信队列：投递次数超限的消息转存到 DLQ，不再无限重试。
@@ -33,6 +31,7 @@ import static com.xiangli.modules.order.enums.SeckillKeyEnum.ORDER_STREAM_GROUP;
 public class DeadLetterQueue {
 
     private final StringRedisTemplate stringRedisTemplate;
+    private final OrderStreamAcknowledger acknowledger;
 
     public void deadLetter(PendingMessage message, String consumerName) {
         String recordId = message.getId().getValue();
@@ -50,7 +49,7 @@ public class DeadLetterQueue {
                     .range(ORDER_STREAM.key(), Range.closed(recordId, recordId));
             if (records == null || records.isEmpty()) {
                 // 消息体已经被删了，只剩 PEL 残影，直接 ACK 清掉
-                acknowledge(message.getId());
+                acknowledger.acknowledge(message.getId());
                 return;
             }
 
@@ -62,8 +61,7 @@ public class DeadLetterQueue {
             dead.put("_deadAt", LocalDateTime.now().toString());
 
             stringRedisTemplate.opsForStream().add(ORDER_STREAM_DLQ.key(), dead);
-            acknowledge(message.getId());
-            stringRedisTemplate.opsForStream().delete(ORDER_STREAM.key(), recordId);
+            acknowledger.acknowledge(message.getId());
             log.error("[{}] 消息投递 {} 次仍失败，已转死信 {}，recordId={}，内容={}",
                     consumerName, message.getTotalDeliveryCount(),
                     ORDER_STREAM_DLQ.key(), recordId, dead);
@@ -72,10 +70,5 @@ public class DeadLetterQueue {
         } finally {
             stringRedisTemplate.delete(lockKey);
         }
-    }
-
-    private void acknowledge(RecordId recordId) {
-        stringRedisTemplate.opsForStream()
-                .acknowledge(ORDER_STREAM.key(), ORDER_STREAM_GROUP.key(), recordId.getValue());
     }
 }

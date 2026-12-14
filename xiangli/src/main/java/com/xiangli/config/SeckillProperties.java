@@ -21,6 +21,9 @@ public class SeckillProperties {
     /** 消费线程数，同时是一台实例注册到消费组的消费者数量 */
     private int consumerThreads = 4;
 
+    /** 达到积压上限时拒绝新预扣，绝不裁掉尚未处理的订单。 */
+    private long maxStreamLength = 50000;
+
     /** 一次最多拉多少条，提高单次网络往返的吞吐 */
     private int batchSize = 10;
 

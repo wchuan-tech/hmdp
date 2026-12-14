@@ -4,6 +4,7 @@ import cn.hutool.core.util.StrUtil;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.xiangli.modules.ai.dto.ChatMessage;
 import com.xiangli.modules.ai.embedding.ShopVectorIndexer;
+import com.xiangli.modules.ai.shop.ShopSearchQuery;
 import com.xiangli.modules.shop.entity.Shop;
 import com.xiangli.modules.shop.service.IShopService;
 import lombok.RequiredArgsConstructor;
@@ -25,7 +26,7 @@ import java.util.Map;
 public class AiRetrievalService {
 
     /** 检索最多返回几家，太多会挤占上下文 */
-    public static final int SEARCH_LIMIT = 5;
+    public static final int SEARCH_LIMIT = ShopSearchQuery.LIMIT;
 
     /** 抽取「区域 + 品类」时回看几条用户发言，用于承接上一轮的话题 */
     private static final int CONTEXT_WINDOW = 3;
@@ -54,16 +55,34 @@ public class AiRetrievalService {
             "火锅", "串串", "冒菜", "烧烤", "川菜", "湘菜", "粤菜", "烤鱼", "小龙虾",
             "日料", "西餐", "海鲜", "自助", "米粉", "螺蛳粉", "甜品", "咖啡", "奶茶");
 
-    /**
-     * 造数用的店铺名前缀（见 docs/data-scale-up.md）。
-     * 检索时要排除，否则「评分最高的美食店」会推一堆 seedshop123 这种假数据。
-     */
-    private static final String SEED_NAME_PREFIX = "seedshop";
-
     private final IShopService shopService;
     private final ShopVectorIndexer shopVectorIndexer;
 
-    /** 从最近几条用户发言里抽「区域 + 品类」；返回 null 表示没抽到 */
+    /** 单店问答不推荐其他店。没有明确关键词时，仍可用原问题做语义检索。 */
+    public Result retrieve(List<ChatMessage> history, String query, Long shopId) {
+        if (shopId != null) {
+            return new Result(List.of(), false, null);
+        }
+        Extracted terms = extract(history);
+        boolean searched = terms.area() != null || terms.keyword() != null;
+        List<Shop> shops = searched ? searchShops(terms.area(), terms.keyword()) : List.of();
+        String note = null;
+        if (shops.isEmpty() && terms.keyword() != null) {
+            Long typeId = fallbackType(terms.keyword());
+            if (typeId != null) {
+                shops = shopService.list(ShopSearchQuery.ranked(terms.area()).eq("type_id", typeId));
+                if (!shops.isEmpty()) {
+                    note = fallbackNote(terms.keyword(), typeId);
+                }
+            }
+        }
+        return new Result(mergeSemantic(shops, query), searched, note);
+    }
+
+    /** searched 只表示是否执行过关键词查询，语义补位不改变此标记。 */
+    public record Result(List<Shop> shops, boolean searched, String fallbackNote) {}
+
+    /** 从最近几条用户发言中提取区域和品类。 */
     public Extracted extract(List<ChatMessage> history) {
         String area = null;
         String keyword = null;
@@ -88,15 +107,10 @@ public class AiRetrievalService {
      * 按「区域 + 品类」做一次简单检索。
      * <p>
      * 没用向量检索：本地生活的问题基本都带这两个要素，SQL 过滤足够且可控、可解释。
-     * 命中不了（比如只问「有什么好吃的」）就不检索，交给模型按常识回答。
+     * 没有区域或品类时跳过 SQL 查询。
      */
-    public List<Shop> searchShops(String area, String keyword) {
-        QueryWrapper<Shop> wrapper = new QueryWrapper<>();
-        // 排除压测造的 5 万家假店，否则会推 seedshop123 这种结果
-        wrapper.notLike("name", SEED_NAME_PREFIX);
-        if (area != null) {
-            wrapper.like("area", area);
-        }
+    private List<Shop> searchShops(String area, String keyword) {
+        QueryWrapper<Shop> wrapper = ShopSearchQuery.ranked(area);
         if (keyword != null) {
             Long typeId = TYPE_WORDS.get(keyword.toLowerCase());
             if (typeId != null) {
@@ -105,43 +119,17 @@ public class AiRetrievalService {
                 wrapper.like("name", keyword);
             }
         }
-        wrapper.orderByDesc("score").orderByDesc("comments").last("LIMIT " + SEARCH_LIMIT);
         return shopService.list(wrapper);
     }
 
-    /** 按分类兜底检索（用于「火锅店」这种库里没有同名店的细分品类） */
-    public List<Shop> searchByType(String area, Long typeId) {
-        QueryWrapper<Shop> wrapper = new QueryWrapper<>();
-        wrapper.notLike("name", SEED_NAME_PREFIX);
-        wrapper.eq("type_id", typeId);
-        if (area != null) {
-            wrapper.like("area", area);
-        }
-        wrapper.orderByDesc("score").orderByDesc("comments").last("LIMIT " + SEARCH_LIMIT);
-        return shopService.list(wrapper);
+    private static Long fallbackType(String keyword) {
+        String key = keyword.toLowerCase();
+        return FOOD_GENRE_WORDS.contains(key) ? Long.valueOf(1L) : TYPE_WORDS.get(key);
     }
 
-    /**
-     * 细分品类兜底：库里没有同名店时，返回同属「美食」大类的高分店。
-     *
-     * @return 兜底店铺；不适合兜底时返回空列表
-     */
-    public List<Shop> fallbackByGenre(String area, String keyword) {
-        if (keyword == null) {
-            return List.of();
-        }
-        Long typeId = FOOD_GENRE_WORDS.contains(keyword.toLowerCase()) ? 1L : TYPE_WORDS.get(keyword.toLowerCase());
-        return typeId == null ? List.of() : searchByType(area, typeId);
-    }
-
-    /** 兜底提示语：告诉模型这些店不是同类，回答时必须说明 */
-    public String fallbackNote(String keyword, List<Shop> fallback) {
-        if (fallback.isEmpty()) {
-            return null;
-        }
-        Long typeId = FOOD_GENRE_WORDS.contains(keyword.toLowerCase()) ? 1L : TYPE_WORDS.get(keyword.toLowerCase());
+    private static String fallbackNote(String keyword, long typeId) {
         return "库里没有名字含「" + keyword + "」的店，下面是同属「"
-                + (typeId != null && typeId == 1L ? "美食" : "该品类") + "」的高分店，回答时必须说明它们不是"
+                + (typeId == 1L ? "美食" : "该品类") + "」的高分店，回答时必须说明它们不是"
                 + keyword + "店";
     }
 
@@ -152,8 +140,8 @@ public class AiRetrievalService {
      * （正在看某家店的问题不需要推荐别的店）；结果按 shopId 去重，总数仍限 5 家。
      * 向量检索内部已做超时与降级，这里拿到空列表就原样返回。
      */
-    public List<Shop> mergeSemantic(List<Shop> related, String query, boolean allowed) {
-        if (!allowed || related.size() >= 3 || StrUtil.isBlank(query)) {
+    private List<Shop> mergeSemantic(List<Shop> related, String query) {
+        if (related.size() >= 3 || StrUtil.isBlank(query)) {
             return related;
         }
         List<Shop> semantic = shopVectorIndexer.lookup(query, SEARCH_LIMIT);

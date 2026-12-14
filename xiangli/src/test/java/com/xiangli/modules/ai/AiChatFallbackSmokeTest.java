@@ -1,5 +1,6 @@
 package com.xiangli.modules.ai;
 
+import com.xiangli.infrastructure.mq.VoucherOrderConsumer;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -7,6 +8,7 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -23,6 +25,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 class AiChatFallbackSmokeTest {
+
+    // 启动对话接口测试时，避免后台消费者读取本地订单流。
+    @MockitoBean
+    private VoucherOrderConsumer voucherOrderConsumer;
 
     @Autowired
     private MockMvc mockMvc;

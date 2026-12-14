@@ -137,8 +137,8 @@ flowchart TD
 ```mermaid
 flowchart TD
     A1["POST /voucher-order/seckill/{voucherId}"] --> A2["VoucherOrderController#seckillVoucher"]
-    A2 --> A3["VoucherOrderServiceImpl#seckillVoucher<br/>RedisIdWorker 生成订单号"]
-    A3 --> A4["执行 seckill.lua<br/>KEYS=[] ARGV=voucherId,userId,orderId"]
+    A2 --> A3["SeckillReservation#reserve<br/>RedisIdWorker 生成订单号"]
+    A3 --> A4["执行 seckill.lua<br/>KEYS=[] ARGV=voucherId,userId,orderId,maxStreamLength"]
     A4 --> A5[("seckill:stock:{id}")]
     A4 --> A6[("seckill:order:{id}<br/>已下单用户 SET")]
     A4 --> A7[("stream.orders<br/>XADD 一条订单消息")]
@@ -152,7 +152,7 @@ flowchart TD
     B2 --> B3["VoucherOrderMessageHandler#consume<br/>Map → VoucherOrder"]
     B3 --> B4["#handleVoucherOrder<br/>Redisson 锁 lock:order:{userId}"]
     B4 --> B5["IVoucherOrderService#createVoucherOrder<br/>@Transactional"]
-    B5 --> B6["① 查 (user_id,voucher_id) 是否已存在"]
+    B5 --> B6["① 查订单号是否已处理，或同用户同券仍占用资格"]
     B6 -->|已存在| B7["直接 return（幂等）"]
     B6 -->|不存在| B8["② stock=stock-1 WHERE stock>0"]
     B8 --> B9["③ insert tb_voucher_order"]
@@ -170,8 +170,8 @@ flowchart TD
 | 节点 | 代码位置 | 说明 |
 |---|---|---|
 | A2 | `modules/order/controller/VoucherOrderController#seckillVoucher` | `POST /voucher-order/seckill/{id}` |
-| A3 | `modules/order/service/impl/VoucherOrderServiceImpl#seckillVoucher` | 生成 18 位订单号，按字符串返回 |
-| A4 | `src/main/resources/seckill.lua` | 库存判断 → 一人一单判断 → DECR → SADD → XADD，全程原子 |
+| A3 | `modules/order/service/SeckillReservation#reserve` | 生成 18 位订单号，按字符串返回 |
+| A4 | `src/main/resources/seckill.lua` | 库存判断 → 一人一单判断 → 积压检查 → DECR → SADD → XADD，全程原子 |
 | A5/A6/A7 | `modules/order/enums/SeckillKeyEnum` | `seckill:stock:{}`、`seckill:order:{}`、`stream.orders` |
 | B1 | `infrastructure/mq/VoucherOrderConsumer#start` | `@PostConstruct`，创建消费组 + 起线程 |
 | B2 | `infrastructure/mq/VoucherOrderStreamPoller#run` | 只读 `>`；循环空隙按 `claim-interval-ms` 触发认领 |
@@ -314,7 +314,7 @@ flowchart TD
 |---|---|---|
 | 笔记草稿 | `POST /ai/blog/draft` | `AiController#draftBlog` → `modules/ai/draft/AiDraftService#draftBlog` |
 | 店铺摘要 | `GET /ai/shop/{id}/summary` | `AiController#summarizeShop` → `modules/ai/summary/AiSummaryService#summarizeShop`，缓存 `ai:shop:summary:{id}` |
-| 向量重建 | `POST /ai/admin/reindex` | `AiController#reindex` → `modules/ai/embedding/ShopVectorIndexer#rebuild`，`XIANGLI_REINDEX_TOKEN` 可选鉴权 |
+| 向量重建 | `POST /ai/admin/reindex` | `AiController#reindex` → `ShopVectorIndexer#reindex` → `ShopIndexWriter#writeBatch`，`XIANGLI_REINDEX_TOKEN` 可选鉴权 |
 
 ## 7. 高德同步与图片下载
 
@@ -347,7 +347,7 @@ flowchart TD
 | A8 | `infrastructure/amap/AmapPlaceParser#parse` | |
 | A9 | `infrastructure/amap/AmapShopMapper#toShop` | |
 | A15 | `infrastructure/amap/ShopImageDownloader#download` | 允许 jpg/jpeg/png/webp/gif，单文件 ≥1KB |
-| 图片上传 | `modules/shop/controller/UploadController#uploadImage` | 写 `xiangli.upload-dir/blogs/d1/d2/uuid.ext` |
+| 图片上传 | `modules/shop/controller/UploadController#uploadImage` | 登录后写 `xiangli.upload-dir/blogs/u{userId}/uuid.ext` |
 | 静态访问 | `nginx-1.18.0/conf/preview.conf` | `/imgs/` 直出，路径与 DB 里存的 `/imgs/...` 一致 |
 
 ---

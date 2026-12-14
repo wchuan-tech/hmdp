@@ -18,6 +18,7 @@ import com.xiangli.modules.shop.service.IShopSyncService;
 import com.xiangli.modules.shop.service.IShopTypeService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.geo.Point;
+import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -27,7 +28,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 import static com.xiangli.common.constant.RedisConstants.CACHE_SHOP_KEY;
 import static com.xiangli.common.constant.RedisConstants.SHOP_GEO_KEY;
@@ -225,15 +225,31 @@ public class ShopSyncServiceImpl implements IShopSyncService {
      */
     private void clearShopCache(List<String> warnings) {
         try {
-            Set<String> keys = stringRedisTemplate.keys(CACHE_SHOP_KEY + "*");
-            if (keys != null && !keys.isEmpty()) {
-                stringRedisTemplate.delete(keys);
-                log.info("已清理店铺缓存 {} 个", keys.size());
-            }
+            long removed = clearCacheEntries(stringRedisTemplate);
+            log.info("已清理店铺缓存 {} 个", removed);
         } catch (RuntimeException e) {
             log.warn("清理店铺缓存失败", e);
             warnings.add("清理 Redis 店铺缓存失败：" + e.getMessage());
         }
+    }
+
+    static long clearCacheEntries(StringRedisTemplate redis) {
+        long removed = 0;
+        var options = ScanOptions.scanOptions().match(CACHE_SHOP_KEY + "*").count(256).build();
+        List<String> batch = new ArrayList<>(256);
+        try (var keys = redis.scan(options)) {
+            while (keys.hasNext()) {
+                batch.add(keys.next());
+                if (batch.size() == 256) {
+                    removed += redis.unlink(batch);
+                    batch.clear();
+                }
+            }
+            if (!batch.isEmpty()) {
+                removed += redis.unlink(batch);
+            }
+        }
+        return removed;
     }
 
     private static int clamp(int value, int min, int max) {

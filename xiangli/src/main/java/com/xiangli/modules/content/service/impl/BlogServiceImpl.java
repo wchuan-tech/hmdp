@@ -1,20 +1,17 @@
 package com.xiangli.modules.content.service.impl;
 
-import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.util.StrUtil;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
-import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.xiangli.common.result.Result;
 import com.xiangli.common.result.ScrollResult;
 import com.xiangli.modules.user.dto.UserDTO;
 import com.xiangli.modules.content.entity.Blog;
 import com.xiangli.modules.social.entity.Follow;
-import com.xiangli.modules.user.entity.User;
 import com.xiangli.modules.content.mapper.BlogMapper;
 import com.xiangli.modules.content.service.IBlogService;
 import com.xiangli.modules.social.service.IFollowService;
-import com.xiangli.modules.user.service.IUserService;
+import com.xiangli.modules.user.service.UserProfileQuery;
 import com.xiangli.common.constant.SystemConstants;
 import com.xiangli.common.context.UserHolder;
 import lombok.extern.slf4j.Slf4j;
@@ -28,9 +25,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
-import java.util.stream.Collectors;
 
 import static com.xiangli.common.constant.RedisConstants.BLOG_LIKED_KEY;
 import static com.xiangli.common.constant.RedisConstants.FEED_KEY;
@@ -41,7 +38,7 @@ import static com.xiangli.common.constant.RedisConstants.FEED_KEY;
  * 三个和 Redis 结构相关的设计：
  * <ul>
  *   <li>点赞：{@code blog:liked:{blogId}} 用 ZSet，成员是用户 id，score 是点赞时间，
- *       既做去重又能按时间取「最近点赞的前 N 人」；</li>
+ *       既做去重又能按时间取「最早点赞的前 N 人」；</li>
  *   <li>关注推送：发笔记时把 id 推进每个粉丝的收件箱 {@code feed:{userId}}（推模式），
  *       粉丝刷 Feed 只读自己的收件箱，不用每次聚合；</li>
  *   <li>滚动分页：收件箱按 score 倒序取，翻页时把上一页最后一条的 score 当作下次的 max。</li>
@@ -59,7 +56,7 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
     private static final int FEED_MAX_SIZE = 1000;
 
     @Resource
-    private IUserService userService;
+    private UserProfileQuery userProfiles;
 
     @Resource
     private StringRedisTemplate stringRedisTemplate;
@@ -72,7 +69,7 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
 
     @Override
     public Result queryHotBlog(Integer size, Long lastLiked, Long lastId) {
-        // keyset 分页：用 (liked, id) 两段游标，翻到第几页都只扫 limit+1 条
+        // keyset 分页：用 (liked, id) 两段游标，翻到第几页都最多返回 limit 条
         int limit = clampSize(size);
         QueryWrapper<Blog> wrapper = new QueryWrapper<>();
         wrapper.orderByDesc("liked").orderByDesc("id").last("LIMIT " + limit);
@@ -81,10 +78,7 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
         }
 
         List<Blog> records = list(wrapper);
-        records.forEach(blog -> {
-            fillAuthor(blog);
-            fillLikedState(blog);
-        });
+        enrich(records);
         return Result.ok(records);
     }
 
@@ -101,8 +95,7 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
         if (blog == null) {
             return Result.fail("笔记不存在！");
         }
-        fillAuthor(blog);
-        fillLikedState(blog);
+        enrich(List.of(blog));
         return Result.ok(blog);
     }
 
@@ -137,16 +130,8 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
             return Result.ok(Collections.emptyList());
         }
 
-        List<Long> ids = top5.stream().map(Long::valueOf).collect(Collectors.toList());
-        String idStr = StrUtil.join(",", ids);
-        // ZSet 里没有用户昵称和头像，需要回表；ORDER BY FIELD 保持点赞顺序
-        List<UserDTO> users = userService.query()
-                .in("id", ids).last("ORDER BY FIELD(id," + idStr + ")").list()
-                .stream()
-                .map(user -> BeanUtil.copyProperties(user, UserDTO.class))
-                .collect(Collectors.toList());
-
-        return Result.ok(users);
+        List<Long> ids = top5.stream().map(Long::valueOf).toList();
+        return Result.ok(userProfiles.inOrder(ids));
     }
 
     @Override
@@ -245,10 +230,7 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
 
         String idStr = StrUtil.join(",", ids);
         List<Blog> blogs = query().in("id", ids).last("ORDER BY FIELD(id," + idStr + ")").list();
-        for (Blog blog : blogs) {
-            fillAuthor(blog);
-            fillLikedState(blog);
-        }
+        enrich(blogs);
 
         ScrollResult result = new ScrollResult();
         result.setList(blogs);
@@ -257,23 +239,20 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
         return Result.ok(result);
     }
 
-    /** 填充笔记作者信息。 */
-    private void fillAuthor(Blog blog) {
-        User user = userService.getById(blog.getUserId());
-        if (user != null) {
-            blog.setName(user.getNickName());
-            blog.setIcon(user.getIcon());
+    private void enrich(List<Blog> blogs) {
+        Map<Long, UserDTO> authors = userProfiles.byId(blogs.stream().map(Blog::getUserId).toList());
+        UserDTO viewer = UserHolder.getUser();
+        for (Blog blog : blogs) {
+            UserDTO author = authors.get(blog.getUserId());
+            if (author != null) {
+                blog.setName(author.getNickName());
+                blog.setIcon(author.getIcon());
+            }
+            if (viewer != null) {
+                String key = BLOG_LIKED_KEY + blog.getId();
+                Double score = stringRedisTemplate.opsForZSet().score(key, viewer.getId().toString());
+                blog.setIsLike(score != null);
+            }
         }
-    }
-
-    /** 标记当前登录用户是否点过赞；未登录时直接跳过。 */
-    private void fillLikedState(Blog blog) {
-        UserDTO user = UserHolder.getUser();
-        if (user == null) {
-            return;
-        }
-        String key = BLOG_LIKED_KEY + blog.getId();
-        Double score = stringRedisTemplate.opsForZSet().score(key, user.getId().toString());
-        blog.setIsLike(score != null);
     }
 }

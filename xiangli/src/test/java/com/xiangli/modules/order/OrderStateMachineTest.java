@@ -3,6 +3,10 @@ package com.xiangli.modules.order;
 import com.xiangli.common.context.UserHolder;
 import com.xiangli.common.result.Result;
 import com.xiangli.infrastructure.mq.VoucherOrderConsumer;
+import com.xiangli.infrastructure.task.AsyncTask;
+import com.xiangli.infrastructure.task.IAsyncTaskService;
+import com.xiangli.infrastructure.task.RefundOrderHandler;
+import com.xiangli.infrastructure.task.mapper.AsyncTaskMapper;
 import com.xiangli.modules.order.entity.PayRecord;
 import com.xiangli.modules.order.entity.SeckillVoucher;
 import com.xiangli.modules.order.entity.Voucher;
@@ -38,6 +42,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * 订单状态机的集成测试。
@@ -78,6 +83,8 @@ class OrderStateMachineTest {
     @Resource private OrderCanceler orderCanceler;
     @Resource private OrderRefunder orderRefunder;
     @Resource private IVoucherOrderService voucherOrderService;
+    @Resource private IAsyncTaskService tasks;
+    @Resource private AsyncTaskMapper taskMapper;
 
     @BeforeEach
     void setUp() {
@@ -327,7 +334,19 @@ class OrderStateMachineTest {
         return "seckill:order:" + VOUCHER_ID;
     }
 
+    @Test
+    void refundTaskConflictRollsBackStatus() {
+        givenOrder(VoucherOrder.STATUS_PAID);
+        assertTrue(tasks.enqueue(RefundOrderHandler.TYPE, "refund:order:" + ORDER_ID,
+                String.valueOf(ORDER_ID), java.time.Duration.ofDays(1)));
+
+        assertThrows(IllegalStateException.class, () -> voucherOrderService.refundOrder(ORDER_ID));
+        assertEquals(VoucherOrder.STATUS_PAID, voucherOrderMapper.selectById(ORDER_ID).getStatus());
+    }
+
     private void cleanUp() {
+        taskMapper.delete(new com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<AsyncTask>()
+                .eq("biz_key", "refund:order:" + ORDER_ID));
         payRecordMapper.delete(new com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<PayRecord>()
                 .eq("order_id", ORDER_ID));
         voucherOrderMapper.deleteById(ORDER_ID);

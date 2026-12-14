@@ -22,4 +22,7 @@ public class UploadProperties {
 
     /** 图片上传目录（指向 nginx 静态资源目录） */
     private String uploadDir = "./imgs/";
+
+    /** 上传盘保留的最小可用空间，避免图片挤占应用和日志空间。 */
+    private long uploadReserveBytes = 512L * 1024 * 1024;
 }

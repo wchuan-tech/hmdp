@@ -9,13 +9,12 @@ import com.xiangli.modules.content.entity.Blog;
 import com.xiangli.modules.content.entity.BlogCommentLike;
 import com.xiangli.modules.content.entity.BlogComments;
 import com.xiangli.modules.shop.entity.Shop;
-import com.xiangli.modules.user.entity.User;
 import com.xiangli.modules.content.mapper.BlogCommentLikeMapper;
 import com.xiangli.modules.content.mapper.BlogCommentsMapper;
 import com.xiangli.modules.content.service.IBlogCommentsService;
 import com.xiangli.modules.content.service.IBlogService;
 import com.xiangli.modules.shop.service.IShopService;
-import com.xiangli.modules.user.service.IUserService;
+import com.xiangli.modules.user.service.UserProfileQuery;
 import com.xiangli.common.context.UserHolder;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
@@ -44,7 +43,7 @@ public class BlogCommentsServiceImpl extends ServiceImpl<BlogCommentsMapper, Blo
         implements IBlogCommentsService {
 
     @Resource
-    private IUserService userService;
+    private UserProfileQuery userProfiles;
 
     @Resource
     private IBlogService blogService;
@@ -299,14 +298,8 @@ public class BlogCommentsServiceImpl extends ServiceImpl<BlogCommentsMapper, Blo
             return Collections.emptyList();
         }
 
-        Set<Long> userIds = comments.stream()
-                .map(BlogComments::getUserId)
-                .filter(Objects::nonNull)
-                .collect(Collectors.toSet());
-        Map<Long, User> userMap = userIds.isEmpty()
-                ? Collections.emptyMap()
-                : userService.listByIds(userIds).stream()
-                        .collect(Collectors.toMap(User::getId, user -> user));
+        Map<Long, UserDTO> userMap = userProfiles.byId(
+                comments.stream().map(BlogComments::getUserId).toList());
 
         Set<Long> blogIds = comments.stream()
                 .map(BlogComments::getBlogId)
@@ -378,7 +371,7 @@ public class BlogCommentsServiceImpl extends ServiceImpl<BlogCommentsMapper, Blo
     }
 
     private CommentDTO toDTO(BlogComments comment,
-                             Map<Long, User> userMap,
+                             Map<Long, UserDTO> userMap,
                              Map<Long, Blog> blogMap,
                              Map<Long, Shop> shopMap,
                              Set<Long> likedIds) {
@@ -393,7 +386,7 @@ public class BlogCommentsServiceImpl extends ServiceImpl<BlogCommentsMapper, Blo
         dto.setLiked(comment.getLiked() == null ? 0 : comment.getLiked());
         dto.setIsLiked(likedIds.contains(comment.getId()));
         dto.setCreateTime(comment.getCreateTime());
-        User user = userMap.get(comment.getUserId());
+        UserDTO user = userMap.get(comment.getUserId());
         if (user != null) {
             dto.setNickName(user.getNickName());
             dto.setIcon(user.getIcon());

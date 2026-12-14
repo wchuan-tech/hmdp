@@ -2,6 +2,7 @@ package com.xiangli.integration;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.xiangli.common.context.UserHolder;
+import com.xiangli.config.SeckillProperties;
 import com.xiangli.common.result.Result;
 import com.xiangli.modules.order.entity.SeckillVoucher;
 import com.xiangli.modules.order.entity.Voucher;
@@ -10,6 +11,8 @@ import com.xiangli.modules.order.mapper.SeckillVoucherMapper;
 import com.xiangli.modules.order.mapper.VoucherMapper;
 import com.xiangli.modules.order.mapper.VoucherOrderMapper;
 import com.xiangli.modules.order.service.IVoucherOrderService;
+import com.xiangli.modules.order.service.OrderRefunder;
+import org.springframework.dao.DuplicateKeyException;
 import com.xiangli.modules.user.dto.UserDTO;
 import com.xiangli.modules.user.entity.User;
 import com.xiangli.modules.user.mapper.UserMapper;
@@ -31,6 +34,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * 秒杀并发安全：不超卖、一人一单。
@@ -46,6 +51,8 @@ class SeckillIntegrationTest extends AbstractIntegrationTest {
     private static final int USER_COUNT = 200;
 
     @Resource private IVoucherOrderService voucherOrderService;
+    @Resource private SeckillProperties properties;
+    @Resource private OrderRefunder refunder;
     @Resource private VoucherOrderMapper orderMapper;
     @Resource private VoucherMapper voucherMapper;
     @Resource private SeckillVoucherMapper seckillVoucherMapper;
@@ -59,6 +66,7 @@ class SeckillIntegrationTest extends AbstractIntegrationTest {
 
     @AfterEach
     void tearDown() {
+        UserHolder.removeUser();
         cleanUp();
     }
 
@@ -144,6 +152,76 @@ class SeckillIntegrationTest extends AbstractIntegrationTest {
 
         assertEquals(1, success.get(), "同一用户只能成功一次");
         assertEquals(1, orders, "DB 中该用户只能有 1 条订单");
+    }
+
+    @Test
+    @DisplayName("连续取消再抢保留历史，旧消息重放不扣库存，新订单仍受唯一索引保护")
+    void canRepurchaseAfterRepeatedCancellations() throws Exception {
+        seedVoucher(VOUCHER_ONE_PER_USER, 2);
+        seedUsers(1);
+        UserHolder.saveUser(userDto(1L));
+        for (int n = 1; n <= 2; n++) {
+            VoucherOrder order = buyAndWait(n);
+            assertTrue(voucherOrderService.cancelOrder(order.getId()).getSuccess());
+            voucherOrderService.createVoucherOrder(order);
+            assertEquals(VoucherOrder.STATUS_CANCELED, orderMapper.selectById(order.getId()).getStatus());
+            assertStock(2);
+        }
+        VoucherOrder latest = buyAndWait(3);
+        assertFalse(voucherOrderService.seckillVoucher(VOUCHER_ONE_PER_USER).getSuccess());
+        assertThrows(DuplicateKeyException.class, () -> orderMapper.insert(new VoucherOrder()
+                .setId(latest.getId() + 1).setUserId(1L).setVoucherId(VOUCHER_ONE_PER_USER)
+                .setStatus(VoucherOrder.STATUS_UNPAID)));
+        assertStock(1);
+    }
+
+    @Test
+    @DisplayName("退款中不能再抢，退款完成后允许重新下单")
+    void canRepurchaseOnlyAfterRefundCompletes() throws Exception {
+        seedVoucher(VOUCHER_ONE_PER_USER, 2);
+        seedUsers(1);
+        userMapper.updateById(new User().setId(1L).setBalance(10000L));
+        UserHolder.saveUser(userDto(1L));
+        VoucherOrder original = buyAndWait(1);
+        assertTrue(voucherOrderService.payOrder(original.getId()).getSuccess());
+        assertTrue(voucherOrderService.refundOrder(original.getId()).getSuccess());
+        assertFalse(voucherOrderService.seckillVoucher(VOUCHER_ONE_PER_USER).getSuccess());
+        assertTrue(refunder.refund(original.getId()));
+        assertStock(2);
+        buyAndWait(2);
+        assertEquals(VoucherOrder.STATUS_REFUNDED, orderMapper.selectById(original.getId()).getStatus());
+        assertStock(1);
+    }
+
+    private VoucherOrder buyAndWait(int expected) throws InterruptedException {
+        Result result = voucherOrderService.seckillVoucher(VOUCHER_ONE_PER_USER);
+        assertTrue(result.getSuccess(), result.getErrorMsg());
+        assertEquals(expected, awaitOrders(VOUCHER_ONE_PER_USER, expected, 10));
+        VoucherOrder order = orderMapper.selectById(Long.valueOf(result.getData().toString()));
+        assertEquals(VoucherOrder.STATUS_UNPAID, order.getStatus());
+        return order;
+    }
+
+    private void assertStock(int expected) {
+        assertEquals(expected, seckillVoucherMapper.selectById(VOUCHER_ONE_PER_USER).getStock());
+        assertEquals(String.valueOf(expected), redis.opsForValue().get("seckill:stock:" + VOUCHER_ONE_PER_USER));
+    }
+
+    @Test
+    void backlogLimitRejectsBeforeStockOrMembershipChanges() {
+        seedVoucher(VOUCHER_ONE_PER_USER, 2);
+        UserHolder.saveUser(userDto(1L));
+        long limit = properties.getMaxStreamLength();
+        try {
+            properties.setMaxStreamLength(0);
+            Result result = voucherOrderService.seckillVoucher(VOUCHER_ONE_PER_USER);
+            assertFalse(result.getSuccess());
+            assertEquals("订单处理繁忙，请稍后重试", result.getErrorMsg());
+            assertStock(2);
+            assertFalse(redis.opsForSet().isMember("seckill:order:" + VOUCHER_ONE_PER_USER, "1"));
+        } finally {
+            properties.setMaxStreamLength(limit);
+        }
     }
 
     // ---------------------------------------------------------------- 辅助

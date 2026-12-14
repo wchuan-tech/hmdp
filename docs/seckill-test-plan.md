@@ -57,7 +57,8 @@ Get-Process java | Select-Object Id, StartTime, CPU
 
 ## 三、判定标准（四个等式）
 
-每次压测后必须核对，**全对才算通过**：
+每次压测后核对以下条件。使用没有历史有效订单的测试券，压测期间不取消或退款。
+计算占用库存的订单数时排除已取消（4）和已退款（6），重复购买检查也使用同一条件。
 
 ```
 ① 订单数 == min(并发数, 初始库存)
@@ -68,9 +69,9 @@ Get-Process java | Select-Object Id, StartTime, CPU
 
 ```sql
 SELECT stock FROM tb_seckill_voucher WHERE voucher_id = 14;
-SELECT COUNT(*) FROM tb_voucher_order WHERE voucher_id = 14;
+SELECT COUNT(*) FROM tb_voucher_order WHERE voucher_id = 14 AND status NOT IN (4, 6);
 SELECT COUNT(*) FROM (
-  SELECT user_id FROM tb_voucher_order WHERE voucher_id = 14
+  SELECT user_id FROM tb_voucher_order WHERE voucher_id = 14 AND status NOT IN (4, 6)
   GROUP BY user_id HAVING COUNT(*) > 1
 ) t;
 ```

@@ -80,11 +80,11 @@ class VoucherOrderConsumerIntegrationTest extends AbstractIntegrationTest {
     void duplicate_message_is_idempotent() throws Exception {
         RecordId first = sendOrder(ORDER_ID);
         assertTrue(awaitOrderCount(1, 15_000), "第一条消息应落库");
-        awaitRecordGone(first, 10_000);
+        assertTrue(awaitRecordGone(first, 10_000));
 
         // 内容完全相同、recordId 不同：消费者按 (user_id, voucher_id) 判定重复
         RecordId second = sendOrder(ORDER_ID);
-        awaitRecordGone(second, 10_000);
+        assertTrue(awaitRecordGone(second, 10_000));
 
         assertEquals(1, orderMapper.selectCount(
                 new QueryWrapper<VoucherOrder>().eq("user_id", USER_ID).eq("voucher_id", VOUCHER_ID)),
@@ -102,6 +102,8 @@ class VoucherOrderConsumerIntegrationTest extends AbstractIntegrationTest {
         try {
             recordId = sendOrder(ORDER_ID);
             assertTrue(awaitPending(1, 15_000), "锁被占住时消息应留在 PEL 等待重试");
+            assertEquals(1, redis.opsForStream().range(ORDER_STREAM.key(),
+                    org.springframework.data.domain.Range.closed(recordId.getValue(), recordId.getValue())).size());
             assertEquals(0, orderMapper.selectCount(
                     new QueryWrapper<VoucherOrder>().eq("id", ORDER_ID)), "失败的那次不应落库");
         } finally {
@@ -111,7 +113,7 @@ class VoucherOrderConsumerIntegrationTest extends AbstractIntegrationTest {
         }
 
         assertTrue(awaitOrderCount(1, 20_000), "锁释放后应由认领逻辑重试成功");
-        awaitRecordGone(recordId, 10_000);
+        assertTrue(awaitRecordGone(recordId, 10_000));
         assertEquals(0, pendingCount(), "重试成功后 PEL 应清空");
     }
 
@@ -176,7 +178,8 @@ class VoucherOrderConsumerIntegrationTest extends AbstractIntegrationTest {
     private boolean awaitRecordGone(RecordId recordId, long timeoutMs) throws InterruptedException {
         long deadline = System.currentTimeMillis() + timeoutMs;
         while (System.currentTimeMillis() < deadline) {
-            if (pendingCount() == 0) {
+            if (redis.opsForStream().range(ORDER_STREAM.key(),
+                    org.springframework.data.domain.Range.closed(recordId.getValue(), recordId.getValue())).isEmpty()) {
                 return true;
             }
             Thread.sleep(100);

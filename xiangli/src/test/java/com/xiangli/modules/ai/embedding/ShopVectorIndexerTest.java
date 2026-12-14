@@ -6,6 +6,7 @@ import com.xiangli.modules.shop.service.IShopService;
 import com.xiangli.modules.shop.service.IShopTypeService;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -66,7 +67,13 @@ class ShopVectorIndexerTest {
         provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(store);
 
-        indexer = new ShopVectorIndexer(provider, properties, shopService, shopTypeService, new ObjectMapper());
+        ShopIndexWriter writer = new ShopIndexWriter(properties, shopService, shopTypeService, new ObjectMapper());
+        indexer = new ShopVectorIndexer(provider, properties, shopService, writer);
+    }
+
+    @AfterEach
+    void tearDown() {
+        indexer.shutdown();
     }
 
     @Test
@@ -107,10 +114,8 @@ class ShopVectorIndexerTest {
     void embedding_failure_returns_empty() {
         SimpleVectorStore brokenStore = SimpleVectorStore.builder(new FakeEmbeddingModel(true)).build();
         when(provider.getIfAvailable()).thenReturn(brokenStore);
-        ShopVectorIndexer brokenIndexer = new ShopVectorIndexer(
-                provider, properties, shopService, shopTypeService, new ObjectMapper());
 
-        List<Shop> result = brokenIndexer.lookup("火锅", 5);
+        List<Shop> result = indexer.lookup("火锅", 5);
 
         assertTrue(result.isEmpty());
     }

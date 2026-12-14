@@ -4,19 +4,25 @@ import com.xiangli.common.result.Result;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.QueryTimeoutException;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.validation.BindException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
 import java.util.stream.Collectors;
 
 /**
  * 全局异常处理。
  * <p>
- * 统一返回 {@code Result.fail(msg)}，HTTP 状态码保持 200 —— 前端约定是
+ * 上传过大和依赖不可用分别返回 413、503。业务校验错误保持 200，前端约定是
  * 「看 body 里的 success 字段」，直接返回 4xx 会让前端解析不到错误信息。
  * <p>
  * 参数校验失败属于「客户端传错」，用 warn 记录且不打印堆栈；
@@ -77,9 +83,18 @@ public class WebExceptionAdvice {
         return Result.fail("请求体格式错误");
     }
 
-    /**
-     * 兜底：业务代码里抛出的运行时异常。
-     */
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    @ResponseStatus(HttpStatus.PAYLOAD_TOO_LARGE)
+    public Result uploadTooLarge() {
+        return Result.fail("图片或请求体过大");
+    }
+
+    @ExceptionHandler({DataAccessResourceFailureException.class, QueryTimeoutException.class, CannotCreateTransactionException.class})
+    @ResponseStatus(HttpStatus.SERVICE_UNAVAILABLE)
+    public Result dependencyUnavailable() {
+        return Result.fail("数据服务暂时不可用，请稍后重试");
+    }
+
     @ExceptionHandler(RuntimeException.class)
     public Result handleRuntimeException(RuntimeException e) {
         log.error(e.toString(), e);

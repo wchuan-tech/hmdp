@@ -19,7 +19,7 @@ import jakarta.annotation.PreDestroy;
  * <ol>
  *   <li><b>不漏</b>：主循环只读 {@code >}（新消息），已投递未 ACK 的消息不在其中；
  *       每个消费者在启动时、以及消费循环的空隙里，用 XPENDING + XCLAIM 认领空闲超时的消息。</li>
- *   <li><b>不重</b>：Stream 是至少一次语义，靠订单表 {@code (user_id, voucher_id)} 唯一索引做幂等，
+ *   <li><b>不重</b>：Stream 是至少一次语义，靠订单主键防重投，条件唯一索引限制重复购买，
  *       重复插入抛 {@code DuplicateKeyException} 时视为已处理并正常 ACK。</li>
  * </ol>
  * 独立成 Bean 而不是写在 VoucherOrderServiceImpl 内部类里，是为了让

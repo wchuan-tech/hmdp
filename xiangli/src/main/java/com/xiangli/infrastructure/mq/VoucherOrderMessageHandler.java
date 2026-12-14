@@ -10,15 +10,11 @@ import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.connection.stream.MapRecord;
-import org.springframework.data.redis.connection.stream.RecordId;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
 import java.util.concurrent.TimeUnit;
 
 import static com.xiangli.modules.order.enums.SeckillKeyEnum.ORDER_LOCK;
-import static com.xiangli.modules.order.enums.SeckillKeyEnum.ORDER_STREAM;
-import static com.xiangli.modules.order.enums.SeckillKeyEnum.ORDER_STREAM_GROUP;
 
 /**
  * 单条消息的处理：反序列化 → 按用户加锁 → 事务落库 → ACK。
@@ -35,7 +31,7 @@ import static com.xiangli.modules.order.enums.SeckillKeyEnum.ORDER_STREAM_GROUP;
 @RequiredArgsConstructor
 public class VoucherOrderMessageHandler {
 
-    private final StringRedisTemplate stringRedisTemplate;
+    private final OrderStreamAcknowledger acknowledger;
     private final RedissonClient redissonClient;
     private final IVoucherOrderService voucherOrderService;
     private final SeckillProperties seckillProperties;
@@ -44,11 +40,11 @@ public class VoucherOrderMessageHandler {
         try {
             VoucherOrder voucherOrder = BeanUtil.fillBeanWithMap(record.getValue(), new VoucherOrder(), true);
             handleVoucherOrder(voucherOrder);
-            acknowledge(record.getId());
+            acknowledger.acknowledge(record.getId());
         } catch (DuplicateKeyException e) {
-            // 唯一索引 (user_id, voucher_id) 拦截：这条订单已经落过库，属于重复投递
+            // 订单主键拦截消息重投，uk_user_voucher 拦截重复购买
             log.warn("[{}] 订单已存在，按幂等处理并 ACK，recordId={}", consumerName, record.getId());
-            acknowledge(record.getId());
+            acknowledger.acknowledge(record.getId());
         } catch (Exception e) {
             log.error("[{}] 订单处理失败，保留在 pending 待重试，recordId={}", consumerName, record.getId(), e);
         }
@@ -81,10 +77,5 @@ public class VoucherOrderMessageHandler {
                 lock.unlock();
             }
         }
-    }
-
-    public void acknowledge(RecordId recordId) {
-        stringRedisTemplate.opsForStream()
-                .acknowledge(ORDER_STREAM.key(), ORDER_STREAM_GROUP.key(), recordId.getValue());
     }
 }

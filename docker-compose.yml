@@ -38,7 +38,7 @@ services:
   redis:
     image: redis:7.4-alpine
     container_name: xiangli-redis
-    command: ["redis-server", "--appendonly", "yes"]
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec", "--maxmemory-policy", "noeviction"]
     ports:
       - "${REDIS_PORT:-16379}:6379"
     volumes:

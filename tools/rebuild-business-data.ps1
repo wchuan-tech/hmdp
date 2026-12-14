@@ -209,6 +209,7 @@ foreach ($line in (Invoke-Db @"
 SELECT o.voucher_id, o.user_id
 FROM tb_voucher_order o
 JOIN tb_seckill_voucher sv ON sv.voucher_id = o.voucher_id
+WHERE o.status NOT IN (4, 6)
 ORDER BY o.voucher_id, o.user_id
 "@)) {
     if (-not $line) { continue }

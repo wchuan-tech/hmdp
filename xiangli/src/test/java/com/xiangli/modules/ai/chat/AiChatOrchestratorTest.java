@@ -61,9 +61,8 @@ class AiChatOrchestratorTest {
         when(conversation.sanitize(anyList())).thenReturn(List.of(new ChatMessage("user", "你好")));
 
         retrieval = mock(AiRetrievalService.class);
-        when(retrieval.extract(anyList())).thenReturn(new AiRetrievalService.Extracted(null, null));
-        when(retrieval.mergeSemantic(anyList(), any(), anyBoolean()))
-                .thenAnswer(invocation -> invocation.getArgument(0));
+        when(retrieval.retrieve(anyList(), any(), nullable(Long.class)))
+                .thenReturn(new AiRetrievalService.Result(List.of(), false, null));
 
         promptFactory = mock(AiPromptFactory.class);
         when(promptFactory.buildChatSystem(nullable(Shop.class), anyList(), anyBoolean(),

@@ -50,7 +50,7 @@ done
 curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8082/shop/sync
 
 # 4) 上传目录可写（上传一张图，再用 nginx 地址访问）
-curl -s -F "file=@test.png" http://127.0.0.1:8082/upload/blog
+curl -s -H "authorization: $TOKEN" -F "file=@test.png" http://127.0.0.1:8082/upload/blog
 ```
 
 期望结果：
@@ -60,7 +60,27 @@ curl -s -F "file=@test.png" http://127.0.0.1:8082/upload/blog
 | `/actuator/health` | 200，`{"status":"UP"}`（无组件详情） |
 | `/actuator/env` / `beans` / `configprops` | 404 |
 | `POST /shop/sync` 不带 token | 非 200（被拒） |
-| `POST /upload/blog` | 返回文件名；对应 nginx `/imgs/...` 可访问 |
+| `POST /upload/blog` | 需登录。返回 `/blogs/u{userId}/{uuid}.png` 或 `.jpg`，访问时加 `/imgs` 前缀 |
+| `POST /upload/blog/delete` | 需登录，表单参数 `name` 为上传时返回的原始路径。只允许删除本人新上传的文件 |
+
+旧版图片没有可靠的上传人记录，继续提供静态访问，禁止通过删除接口操作。
+仅接收 JPEG 和 PNG，单图最多 5 MiB，请求最多 6 MiB，宽高分别不得超过 8192，总计最多 1200 万像素。
+上传盘默认预留 512 MiB，可用 `XIANGLI_UPLOAD_RESERVE_BYTES` 调整。此检查不能替代磁盘配额和容量监控。
+
+### 依赖超时和订单积压
+
+- Lettuce 建连 1 秒、命令 2 秒、池等待 500 毫秒。调整 `poll-block-seconds` 时，命令超时必须更长。
+  会话读取失败后 2 秒内按匿名用户处理公开接口，受保护接口返回 503。公开接口自身依赖 Redis 时仍可能失败。
+- Hikari 每实例最多 16 个连接，`XIANGLI_DB_POOL_SIZE` 可覆盖。获取连接最多 2 秒。结合数据库连接预算、实例数、
+  连接等待时间和慢查询调整。获取连接的超时不限制 SQL 执行时间。
+- 单消费组 g1 成功落库或成功转入死信后，`ack-order.lua` 原子确认并删除对应消息。
+  多消费组只确认，不自动删除。未投递及待重试消息不按长度裁剪。
+  `XLEN stream.orders` 到达 `XIANGLI_ORDER_BACKLOG`（默认 50000）时停止新预扣。
+  监控 `XINFO GROUPS stream.orders` 的 lag、pending 和死信长度。旧版本已确认的历史消息仍占长度，
+  上线前检查历史积压。禁止在有未处理订单时直接清空或按固定长度截断主流。
+- Redis 推荐 AOF 每秒刷盘并保留 RDB，设置 `maxmemory-policy noeviction`，监控可用内存和磁盘。
+  用 `INFO persistence` 确认 `aof_enabled:1` 和 `aof_last_write_status:ok`。
+  每秒刷盘有约一秒写入损失窗口。单机部署没有自动故障转移，恢复后应核对订单、库存和待消费消息。
 
 ---
 

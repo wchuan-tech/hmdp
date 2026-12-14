@@ -265,6 +265,7 @@ FROM (
 UPDATE tb_seckill_voucher sv
 SET stock = GREATEST(0, 100 - (
     SELECT COUNT(*) FROM tb_voucher_order o WHERE o.voucher_id = sv.voucher_id
+      AND o.status NOT IN (4, 6)
 ));
 
 -- ------------------------------------------------------------

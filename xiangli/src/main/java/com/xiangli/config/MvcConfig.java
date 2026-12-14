@@ -1,10 +1,5 @@
 package com.xiangli.config;
 
-import com.xiangli.modules.content.entity.Blog;
-import com.xiangli.modules.order.entity.Voucher;
-import com.xiangli.modules.shop.entity.Shop;
-import com.xiangli.modules.user.entity.User;
-
 import com.xiangli.common.interceptor.LoginInterceptor;
 import com.xiangli.common.interceptor.RefreshTokenInterceptor;
 import org.springframework.context.annotation.Configuration;
@@ -50,7 +45,6 @@ public class MvcConfig implements WebMvcConfigurer {
                         "/shop-comments/of/shop/**",
                         "/shop/**",
                         "/shop-type/**",
-                        "/upload/**",
                         "/voucher/**",
                         // AI 是增强能力：摘要允许匿名看，草稿生成也不做登录拦截，
                         // 避免没登录时页面直接 401 而不是给出兜底文案

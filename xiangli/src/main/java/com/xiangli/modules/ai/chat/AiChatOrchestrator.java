@@ -122,24 +122,9 @@ public class AiChatOrchestrator {
                 ? conversation.mergeHistory(conversationId, latestUser) : safe;
 
         Shop current = shopId == null ? null : shopService.getById(shopId);
-        AiRetrievalService.Extracted extracted = retrieval.extract(history);
-        boolean searched = shopId == null && (extracted.area() != null || extracted.keyword() != null);
-        List<Shop> related = searched
-                ? retrieval.searchShops(extracted.area(), extracted.keyword()) : List.of();
-
-        String fallbackNote = null;
-        if (searched && related.isEmpty() && extracted.keyword() != null) {
-            List<Shop> fallback = retrieval.fallbackByGenre(extracted.area(), extracted.keyword());
-            if (!fallback.isEmpty()) {
-                related = fallback;
-                fallbackNote = retrieval.fallbackNote(extracted.keyword(), fallback);
-            }
-        }
-
-        // 语义补位：关键词命中不足 3 家时才走向量，省一次 embedding 调用
-        related = retrieval.mergeSemantic(related, latestUser, shopId == null);
-
-        String context = promptFactory.buildChatSystem(current, related, searched, fallbackNote);
+        AiRetrievalService.Result result = retrieval.retrieve(history, latestUser, shopId);
+        List<Shop> related = result.shops();
+        String context = promptFactory.buildChatSystem(current, related, result.searched(), result.fallbackNote());
         List<ChatLink> links = new ArrayList<>();
         if (current != null) {
             links.add(assembler.toLink(current));

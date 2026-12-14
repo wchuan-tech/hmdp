@@ -73,10 +73,11 @@ modules/ai
 ├── service/IAiService     对外接口（未改）
 ├── service/impl/AiServiceImpl   薄门面：只做委托
 ├── chat/
-│   ├── AiChatOrchestrator     对话编排：准备上下文 → 选路 → 执行 → 组装（chat 29 行）
+│   ├── AiChatOrchestrator     准备上下文 → 执行 Agent → 组装回复
 │   ├── AiConversationSupport  历史清洗、会话记忆读取
 │   └── AiReplyAssembler       链接与 sources 组装
-├── retrieval/AiRetrievalService  关键词表、区域/品类抽取、语义补位
+├── shop/ShopSearchQuery          店铺筛选和排序规则
+├── retrieval/AiRetrievalService  区域和品类提取、关键词查询、品类兜底、语义补位
 ├── prompt/AiPromptFactory        全部 prompt 文本与评分换算
 ├── draft/AiDraftService          笔记草稿生成与解析
 ├── summary/AiSummaryService      评价摘要、缓存

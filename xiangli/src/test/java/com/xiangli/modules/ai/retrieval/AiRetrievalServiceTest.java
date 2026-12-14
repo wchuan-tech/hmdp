@@ -1,5 +1,7 @@
 package com.xiangli.modules.ai.retrieval;
 
+import com.baomidou.mybatisplus.core.conditions.Wrapper;
+import com.xiangli.modules.ai.dto.ChatMessage;
 import com.xiangli.modules.ai.embedding.ShopVectorIndexer;
 import com.xiangli.modules.shop.entity.Shop;
 import com.xiangli.modules.shop.service.IShopService;
@@ -12,6 +14,10 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -27,13 +33,14 @@ import static org.mockito.Mockito.when;
  */
 class AiRetrievalServiceTest {
 
+    private final IShopService shops = mock(IShopService.class);
     private ShopVectorIndexer indexer;
     private AiRetrievalService retrieval;
 
     @BeforeEach
     void setUp() {
         indexer = mock(ShopVectorIndexer.class);
-        retrieval = new AiRetrievalService(mock(IShopService.class), indexer);
+        retrieval = new AiRetrievalService(shops, indexer);
     }
 
     @Test
@@ -52,7 +59,7 @@ class AiRetrievalServiceTest {
     void keeps_keyword_result_when_enough() {
         List<Shop> related = List.of(shop(1L), shop(2L), shop(3L));
 
-        List<Shop> merged = retrieval.mergeSemantic(related, "火锅", true);
+        List<Shop> merged = recommend(related);
 
         assertEquals(3, merged.size());
         verify(indexer, never()).lookup(anyString(), anyInt());
@@ -63,7 +70,7 @@ class AiRetrievalServiceTest {
     void fills_when_keyword_result_is_thin() {
         when(indexer.lookup("火锅", 5)).thenReturn(List.of(shop(1L), shop(2L), shop(3L)));
 
-        List<Shop> merged = retrieval.mergeSemantic(List.of(shop(1L)), "火锅", true);
+        List<Shop> merged = recommend(List.of(shop(1L)));
 
         assertEquals(3, merged.size());
         assertEquals(List.of(1L, 2L, 3L), merged.stream().map(Shop::getId).toList());
@@ -78,7 +85,7 @@ class AiRetrievalServiceTest {
         }
         when(indexer.lookup("火锅", 5)).thenReturn(semantic);
 
-        List<Shop> merged = retrieval.mergeSemantic(List.of(shop(1L)), "火锅", true);
+        List<Shop> merged = recommend(List.of(shop(1L)));
 
         assertEquals(5, merged.size());
     }
@@ -86,10 +93,46 @@ class AiRetrievalServiceTest {
     @Test
     @DisplayName("正在看某家店时不补位")
     void skips_when_viewing_one_shop() {
-        List<Shop> merged = retrieval.mergeSemantic(List.of(shop(1L)), "火锅", false);
+        var result = retrieval.retrieve(List.of(new ChatMessage("user", "火锅")), "火锅", 1L);
 
-        assertEquals(1, merged.size());
-        verify(indexer, never()).lookup(anyString(), anyInt());
+        assertTrue(result.shops().isEmpty());
+        assertFalse(result.searched());
+        verifyNoInteractions(shops, indexer);
+    }
+
+    @Test
+    void semanticOnlyDoesNotClaimKeywordSearch() {
+        Shop match = shop(7L);
+        when(indexer.lookup("聚餐去哪", 5)).thenReturn(List.of(match));
+
+        var result = retrieval.retrieve(List.of(new ChatMessage("user", "聚餐去哪")), "聚餐去哪", null);
+
+        assertFalse(result.searched());
+        assertNull(result.fallbackNote());
+        assertEquals(List.of(match), result.shops());
+        verifyNoInteractions(shops);
+    }
+
+    @Test
+    void genreFallbackPreservesWarningAndSkipsEmbeddingWhenFull() {
+        List<Shop> alternatives = List.of(shop(1L), shop(2L), shop(3L));
+        when(shops.list(any(Wrapper.class))).thenReturn(List.of()).thenReturn(alternatives);
+
+        var result = retrieval.retrieve(List.of(new ChatMessage("user", "火锅"),
+                new ChatMessage("user", "临桂呢")), "临桂呢", null);
+
+        assertTrue(result.searched());
+        assertTrue(result.fallbackNote().contains("不是火锅店"));
+        assertEquals(alternatives, result.shops());
+        verifyNoInteractions(indexer);
+    }
+
+    private List<Shop> recommend(List<Shop> matches) {
+        when(shops.list(any(Wrapper.class))).thenReturn(matches);
+        var result = retrieval.retrieve(List.of(new ChatMessage("user", "火锅")), "火锅", null);
+        assertTrue(result.searched());
+        assertNull(result.fallbackNote());
+        return result.shops();
     }
 
     private static Shop shop(Long id) {

@@ -1,7 +1,5 @@
 package com.xiangli.modules.order.service.impl;
 
-import com.xiangli.modules.order.entity.SeckillVoucher;
-
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.xiangli.modules.order.dto.OrderVO;
@@ -16,22 +14,18 @@ import com.xiangli.modules.order.service.IVoucherOrderService;
 import com.xiangli.modules.order.service.IVoucherService;
 import com.xiangli.modules.order.service.OrderCanceler;
 import com.xiangli.modules.order.service.PaymentService;
+import com.xiangli.modules.order.service.SeckillReservation;
 import com.xiangli.infrastructure.task.CancelOrderHandler;
 import com.xiangli.infrastructure.task.RefundOrderHandler;
-import com.xiangli.common.id.RedisIdWorker;
 import com.xiangli.common.context.UserHolder;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.core.io.ClassPathResource;
-import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -60,17 +54,8 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, VoucherOrder> implements IVoucherOrderService {
 
-    private static final DefaultRedisScript<Long> SECKILL_SCRIPT;
-
-    static {
-        SECKILL_SCRIPT = new DefaultRedisScript<>();
-        SECKILL_SCRIPT.setLocation(new ClassPathResource("seckill.lua"));
-        SECKILL_SCRIPT.setResultType(Long.class);
-    }
-
     private final ISeckillVoucherService seckillVoucherService;
-    private final RedisIdWorker redisIdWorker;
-    private final StringRedisTemplate stringRedisTemplate;
+    private final SeckillReservation reservation;
     private final IAsyncTaskService asyncTaskService;
     private final OrderCanceler orderCanceler;
     private final IVoucherService voucherService;
@@ -84,33 +69,9 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     @Value("${xiangli.order.refund-delay-seconds:10}")
     private long refundDelaySeconds;
 
-    /**
-     * 秒杀入口：只做 Redis 预扣减，落库交给 {@link VoucherOrderConsumer} 异步完成。
-     * <p>
-     * 脚本返回 0 表示拿到资格，此时订单号已经随 XADD 进入 stream.orders，
-     * 直接返回给前端即可，不需要也不应该在这里拿事务代理。
-     */
     @Override
     public Result seckillVoucher(Long voucherId) {
-        Long userId = UserHolder.getUser().getId();
-        long orderId = redisIdWorker.nextId("order");
-
-        Long result = stringRedisTemplate.execute(
-                SECKILL_SCRIPT,
-                Collections.emptyList(),
-                voucherId.toString(), userId.toString(), String.valueOf(orderId));
-
-        if (result == null) {
-            log.error("秒杀脚本返回 null，voucherId={}, userId={}", voucherId, userId);
-            return Result.fail("秒杀失败，请稍后重试");
-        }
-
-        int r = result.intValue();
-        if (r != 0) {
-            return Result.fail(r == 1 ? "库存不足" : "不能重复下单");
-        }
-        // 订单号 18 位，超过 JS 的安全整数范围，必须按字符串返回
-        return Result.ok(String.valueOf(orderId));
+        return reservation.reserve(voucherId, UserHolder.getUser().getId());
     }
 
     /**
@@ -124,14 +85,14 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     public void createVoucherOrder(VoucherOrder voucherOrder) {
         Long userId = voucherOrder.getUserId();
 
-        // 一人一单兜底：Lua 层已经拦过一次，这里防消息重投
-        // MyBatis-Plus 3.5 起 count() 返回 Long
-        Long count = query()
-                .eq("user_id", userId)
-                .eq("voucher_id", voucherOrder.getVoucherId())
+        // 订单号始终幂等；只有新订单号才能在取消或完成退款后再次购买。
+        long conflicts = query()
+                .apply("(id = {0} OR (user_id = {1} AND voucher_id = {2} AND status NOT IN ({3}, {4})))",
+                        voucherOrder.getId(), userId, voucherOrder.getVoucherId(),
+                        VoucherOrder.STATUS_CANCELED, VoucherOrder.STATUS_REFUNDED)
                 .count();
-        if (count > 0) {
-            log.warn("用户 {} 已购买券 {}，忽略重复消息", userId, voucherOrder.getVoucherId());
+        if (conflicts > 0) {
+            log.info("忽略重复订单或重复购买，orderId={}", voucherOrder.getId());
             return;
         }
 
@@ -146,7 +107,9 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
             return;
         }
 
-        save(voucherOrder);
+        if (!save(voucherOrder)) {
+            throw new IllegalStateException("订单保存失败，回滚库存扣减");
+        }
 
         // 超时未支付自动取消：入队一条延迟任务。
         // 和订单在同一个事务里（本地消息表的价值就在这里：订单提交它才提交，订单回滚它也回滚）。
@@ -172,8 +135,8 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
 
     @Override
     public Result queryOrder(Long orderId) {
-        VoucherOrder order = getById(orderId);
-        if (order == null || !UserHolder.getUser().getId().equals(order.getUserId())) {
+        VoucherOrder order = ownedOrder(orderId);
+        if (order == null) {
             return Result.fail("订单不存在");
         }
         return Result.ok(toVOList(List.of(order)).get(0));
@@ -187,8 +150,7 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
 
     @Override
     public Result cancelOrder(Long orderId) {
-        VoucherOrder order = getById(orderId);
-        if (order == null || !UserHolder.getUser().getId().equals(order.getUserId())) {
+        if (ownedOrder(orderId) == null) {
             return Result.fail("订单不存在");
         }
         if (!orderCanceler.cancel(orderId, "用户主动取消")) {
@@ -199,15 +161,12 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
 
     @Override
     public Result useOrder(Long orderId) {
-        VoucherOrder order = getById(orderId);
-        if (order == null || !UserHolder.getUser().getId().equals(order.getUserId())) {
+        if (ownedOrder(orderId) == null) {
             return Result.fail("订单不存在");
         }
-        int updated = baseMapper.update(null, new UpdateWrapper<VoucherOrder>()
+        int updated = baseMapper.update(null, paidOrder(orderId)
                 .set("status", VoucherOrder.STATUS_USED)
-                .set("use_time", LocalDateTime.now())
-                .eq("id", orderId)
-                .eq("status", VoucherOrder.STATUS_PAID));
+                .set("use_time", LocalDateTime.now()));
         if (updated == 0) {
             return Result.fail("只有已支付订单可以核销");
         }
@@ -215,27 +174,42 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     }
 
     @Override
+    @Transactional
     public Result refundOrder(Long orderId) {
-        VoucherOrder order = getById(orderId);
-        if (order == null || !UserHolder.getUser().getId().equals(order.getUserId())) {
+        if (ownedOrder(orderId) == null) {
             return Result.fail("订单不存在");
         }
         // 已核销的订单不能退款：条件更新里限定 status=2，核销过就直接 0 行
-        int updated = baseMapper.update(null, new UpdateWrapper<VoucherOrder>()
-                .set("status", VoucherOrder.STATUS_REFUNDING)
-                .eq("id", orderId)
-                .eq("status", VoucherOrder.STATUS_PAID));
+        int updated = baseMapper.update(null, paidOrder(orderId)
+                .set("status", VoucherOrder.STATUS_REFUNDING));
         if (updated == 0) {
             return Result.fail("只有已支付且未核销的订单可以退款");
         }
 
         // 退款交给延迟任务处理：模拟支付渠道异步回调
-        asyncTaskService.enqueue(
+        boolean queued = asyncTaskService.enqueue(
                 RefundOrderHandler.TYPE,
                 "refund:order:" + orderId,
                 orderId.toString(),
                 Duration.ofSeconds(refundDelaySeconds));
+        if (!queued) {
+            throw new IllegalStateException("退款任务未入队，回滚订单状态");
+        }
         return Result.ok(VoucherOrder.statusText(VoucherOrder.STATUS_REFUNDING));
+    }
+
+    /** 核销和退款竞争同一条已支付订单，只有一个条件更新能成功。 */
+    private UpdateWrapper<VoucherOrder> paidOrder(Long orderId) {
+        return new UpdateWrapper<VoucherOrder>()
+                .eq("id", orderId)
+                .eq("user_id", UserHolder.getUser().getId())
+                .eq("status", VoucherOrder.STATUS_PAID);
+    }
+
+    /** 对外统一隐藏非本人订单。 */
+    private VoucherOrder ownedOrder(Long orderId) {
+        VoucherOrder order = getById(orderId);
+        return order != null && UserHolder.getUser().getId().equals(order.getUserId()) ? order : null;
     }
 
     /** 订单 + 券信息拼成展示对象；券按 id 批量查，避免 N+1 */

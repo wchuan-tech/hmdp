@@ -31,6 +31,12 @@ if(redis.call('sismember', orderKey, userId) == 1) then
     return 2
 end
 
+-- 先检查队列容量，再动库存。不能在 XADD 时截断未消费或待重试消息。
+local limit = tonumber(ARGV[4]) or 50000
+if redis.call('XLEN', 'stream.orders') >= limit then
+    return 3
+end
+
 -- 3.5 扣减库存
 redis.call('decr', stockKey)
 

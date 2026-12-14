@@ -37,7 +37,10 @@ public class RedisConfig {
         Config config = new Config();
         SingleServerConfig single = config.useSingleServer()
                 .setAddress("redis://" + host + ":" + port)
-                .setDatabase(database);
+                .setDatabase(database)
+                .setConnectTimeout(1000)
+                .setTimeout(2000)
+                .setRetryAttempts(1);
         if (password != null && !password.isBlank()) {
             single.setPassword(password);
         }

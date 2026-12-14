@@ -12,21 +12,10 @@
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;');
   }
-  /* 优惠券金额的单位是「分」 */
-  function fenMoney(fen) {
-    if (fen == null) return '-';
-    var v = Number(fen) / 100;
-    return v % 1 === 0 ? String(v) : v.toFixed(1);
-  }
   /* 店铺均价 tb_shop.avg_price 的单位是「元」，不要再除以 100 */
   function yuan(value) {
     if (value == null) return '-';
     return String(Math.round(Number(value)));
-  }
-  /* 后端金额（余额、券面额、实付）统一用「分」，展示时除以 100 保留两位 */
-  function fen2yuan(value) {
-    if (value == null) return '-';
-    return (Number(value) / 100).toFixed(2);
   }
   function firstImg(images) {
     if (!images) return '';
@@ -384,7 +373,9 @@
   function loadShops(append) { return homePager.load(!!append); }
 
   /* ---------------- 店铺详情 ---------------- */
+  var shopRequest = 0;
   function renderShop(id) {
+    var request = ++shopRequest;
     loading();
     var myBlogsP = localStorage.getItem(TOKEN_KEY)
       ? api.get('/shop-comments/my-blogs/' + id).catch(function () { return []; })
@@ -396,6 +387,7 @@
       myBlogsP
     ])
       .then(function (r) {
+        if (request !== shopRequest) return;
         var shop = r[0], vouchers = r[1] || [], comments = r[2] || [], myBlogs = r[3] || [];
         var commentCount = Math.max(shop.comments || 0, comments.length);
         var noteField = '<div class="form-field"><label for="shopCommentBlog">关联我的笔记（可选）</label>' +
@@ -440,12 +432,14 @@
             '</div>' +
           '</div>';
 
-        renderVouchers(vouchers);
+        orders.renderVouchers(vouchers);
         bindShopCommentForm(shop, myBlogs);
         bindAiSummary(shop.id);
         initShopComments(shop.id, comments);
       })
-      .catch(function (e) { empty('店铺加载失败：' + e.message); });
+      .catch(function (e) {
+        if (request === shopRequest) empty('店铺加载失败：' + e.message);
+      });
   }
 
   // AI 点评摘要：懒加载，点按钮才请求，避免每次进店都打一次模型
@@ -526,24 +520,32 @@
   /** 通用游标分页：统一 lastId / hasMore / 追加 / 按钮文案；渲染交给调用方 */
   function createPagedList(opts) {
     var state = opts.state;
+    var generation = 0;
     function load(append) {
+      var request = generation;
       if (state.loading) return Promise.resolve();
       state.loading = true;
       var btn = opts.buttonId ? document.getElementById(opts.buttonId) : null;
       if (btn) btn.textContent = '加载中…';
       return opts.fetch(state).then(function (list) {
+        if (request !== generation) return;
         list = list || [];
         state.hasMore = list.length >= state.size;
         state.items = append ? state.items.concat(list) : list;
         if (list.length) state.lastId = opts.cursor ? opts.cursor(list) : list[list.length - 1].id;
         opts.render(list, append, state);
-      }).catch(function (e) { opts.onError(e); }).then(function () { state.loading = false; });
+      }).catch(function (e) {
+        if (request === generation) opts.onError(e);
+      }).finally(function () {
+        if (request === generation) state.loading = false;
+      });
     }
     function loadMore() {
       if (state.hasMore && state.lastId && !state.loading) load(true);
     }
     /** 换分类/换店铺/重新登录时清空游标与状态，避免把上一页的 lastId 带进新列表 */
     function reset() {
+      generation++;
       state.items = [];
       state.lastId = null;
       state.hasMore = true;
@@ -619,63 +621,6 @@
         btn.disabled = false;
       });
     };
-  }
-
-  function renderVouchers(list) {
-    var box = $('#voucherBox');
-    if (!box) return;
-    if (!list.length) { box.innerHTML = '<div class="muted">这家店暂时没有优惠券</div>'; return; }
-
-    box.innerHTML = list.map(function (v) {
-      var isSeckill = v.type === 1;
-      var percent = isSeckill ? Math.max(0, Math.min(100, Math.round((v.stock || 0) / 1))) : 100;
-      return '<div class="coupon" data-id="' + v.id + '" data-type="' + v.type + '">' +
-        '<div class="val">¥' + fenMoney(v.payValue) + '<small>省' + fenMoney((v.actualValue || 0) - (v.payValue || 0)) + '</small></div>' +
-        '<div class="info">' +
-          '<b>' + esc(v.title || '代金券') + '</b>' +
-          '<div class="muted">' + esc(v.subTitle || v.rules || '') + '</div>' +
-          (isSeckill
-            ? '<div class="progress"><i style="width:' + Math.min(100, percent) + '%"></i></div>' +
-              '<div class="muted">剩余 ' + (v.stock || 0) + ' 张 · <span class="countdown" data-end="' + (v.endTime || '') + '">—</span></div>'
-            : '<div class="muted">到店出示即可</div>') +
-        '</div>' +
-        (isSeckill
-          ? '<button class="btn primary" data-seckill="' + v.id + '"' + ((v.stock || 0) <= 0 ? ' disabled' : '') + '>' +
-            ((v.stock || 0) <= 0 ? '已抢光' : '抢购') + '</button>'
-          : '<span class="tag">可用</span>') +
-      '</div>';
-    }).join('');
-
-    box.querySelectorAll('[data-seckill]').forEach(function (btn) {
-      btn.onclick = function () {
-        var id = btn.dataset.seckill;
-        btn.disabled = true;
-        api.post('/voucher-order/seckill/' + id)
-          .then(function (orderId) { toast('抢到了！订单号 ' + orderId); })
-          .catch(function (e) { toast(e.message); btn.disabled = false; });
-      };
-    });
-
-    startCountdown(box);
-  }
-
-  function startCountdown(root) {
-    var nodes = root.querySelectorAll('.countdown');
-    if (!nodes.length) return;
-    function tick() {
-      nodes.forEach(function (n) {
-        var end = n.dataset.end;
-        if (!end) { n.textContent = ''; return; }
-        var left = new Date(end.replace('T', ' ').replace(/-/g, '/')) - new Date();
-        if (left <= 0) { n.textContent = '已结束'; return; }
-        var d = Math.floor(left / 86400000), h = Math.floor(left % 86400000 / 3600000),
-            m = Math.floor(left % 3600000 / 60000), s = Math.floor(left % 60000 / 1000);
-        n.textContent = (d ? d + '天' : '') + ('0' + h).slice(-2) + ':' + ('0' + m).slice(-2) + ':' + ('0' + s).slice(-2) + ' 后结束';
-      });
-    }
-    tick();
-    clearInterval(window._cdTimer);
-    window._cdTimer = setInterval(tick, 1000);
   }
 
   /* ---------------- 笔记 ---------------- */
@@ -1006,128 +951,6 @@
   }
 
   /* ---------------- 我的 ---------------- */
-  /* ---------------- 我的订单 ---------------- */
-  var orderState = { items: [], lastId: null, size: 10, hasMore: false, loading: false };
-
-  function renderOrders() {
-    if (!localStorage.getItem(TOKEN_KEY)) {
-      renderLoginPrompt();
-      return;
-    }
-    loading();
-    $('#app').innerHTML =
-      '<div class="card">' +
-        '<div class="spread" style="margin-bottom:8px">' +
-          '<div class="h2" style="margin:0">我的订单</div>' +
-          '<a class="muted" href="#/me">返回 ›</a>' +
-        '</div>' +
-        '<div class="muted" id="orderBalance" style="margin-bottom:8px">余额加载中…</div>' +
-        '<div id="orderList"><div class="loading">加载中…</div></div>' +
-      '</div>';
-    orderPager.reset();
-    loadOrders(false);
-    loadBalance();
-  }
-
-  /** 余额单独查库：登录态里的哈希不会随余额变化而更新 */
-  function loadBalance() {
-    api.get('/user/balance').then(function (fen) {
-      var el = $('#orderBalance');
-      if (el) el.textContent = '账户余额：¥' + fen2yuan(fen || 0);
-    }).catch(function () {
-      var el = $('#orderBalance');
-      if (el) el.textContent = '';
-    });
-  }
-
-  var orderPager = createPagedList({
-    state: orderState, buttonId: 'moreOrders',
-    fetch: function (s) {
-      return api.get('/voucher-order/my?size=' + s.size + (s.lastId ? '&lastId=' + s.lastId : ''));
-    },
-    render: function () { paintOrders(); },
-    onError: function (e) {
-      var box = $('#orderList');
-      if (box) box.innerHTML = '<div class="empty">加载失败：' + esc(e.message) + '</div>';
-    }
-  });
-
-  function loadOrders(append) { return orderPager.load(!!append); }
-
-  function paintOrders() {
-    var box = $('#orderList');
-    if (!box) return;
-    if (!orderState.items.length) {
-      box.innerHTML = '<div class="empty" style="padding:20px 0">还没有订单，去店铺里抢一张券吧</div>';
-      return;
-    }
-    box.innerHTML = orderState.items.map(function (o) {
-      var actions = '';
-      if (o.status === 1) {
-        actions = '<div class="comment-actions">' +
-            '<button class="btn text" data-pay="' + o.id + '">去支付</button>' +
-            '<button class="btn text" data-cancel="' + o.id + '">取消订单</button>' +
-          '</div>';
-      } else if (o.status === 2) {
-        actions = '<div class="comment-actions">' +
-            '<button class="btn text" data-use="' + o.id + '">核销</button>' +
-            '<button class="btn text" data-refund="' + o.id + '">申请退款</button>' +
-          '</div>';
-      } else if (o.status === 5) {
-        actions = '<div class="muted" style="margin-top:4px">退款处理中，稍后刷新查看</div>';
-      }
-      return '<div class="comment" style="align-items:flex-start">' +
-        '<div class="comment-main">' +
-          '<div class="comment-head">' +
-            '<b>' + esc(o.voucherTitle || ('券 #' + o.voucherId)) + '</b>' +
-            '<span class="muted">' + esc(o.statusText || '') + '</span>' +
-          '</div>' +
-          '<div class="muted">订单号 ' + esc(String(o.id)) + ' · ' + esc(fmtTime(o.createTime)) + '</div>' +
-          (o.actualValue ? '<div class="muted">抵扣 ¥' + fen2yuan(o.actualValue) +
-            (o.payValue ? ' · 实付 ¥' + fen2yuan(o.payValue) : '') + '</div>' : '') +
-          actions +
-        '</div>' +
-      '</div>';
-    }).join('') +
-      (orderState.hasMore ? '<button class="btn block" id="moreOrders" style="margin:10px 0">加载更多</button>' : '');
-
-    box.querySelectorAll('[data-pay]').forEach(function (btn) {
-      btn.onclick = function () { orderAction(btn.dataset.pay, 'pay'); };
-    });
-    box.querySelectorAll('[data-cancel]').forEach(function (btn) {
-      btn.onclick = function () { orderAction(btn.dataset.cancel, 'cancel'); };
-    });
-    box.querySelectorAll('[data-use]').forEach(function (btn) {
-      btn.onclick = function () { orderAction(btn.dataset.use, 'use'); };
-    });
-    box.querySelectorAll('[data-refund]').forEach(function (btn) {
-      btn.onclick = function () { orderAction(btn.dataset.refund, 'refund'); };
-    });
-    var more = document.getElementById('moreOrders');
-    if (more) more.onclick = function () { more.textContent = '加载中…'; loadOrders(true); };
-  }
-
-  var ORDER_ACTION_TEXT = {
-    pay: '支付成功',
-    cancel: '订单已取消',
-    use: '核销成功',
-    refund: '已提交退款申请'
-  };
-
-  function orderAction(orderId, action) {
-    api.post('/voucher-order/' + orderId + '/' + action, {}).then(function () {
-      toast(ORDER_ACTION_TEXT[action] || '操作成功');
-      loadOrders(false);
-      loadBalance();
-      // 退款是异步的，几秒后自动刷新一次
-      if (action === 'refund') {
-        setTimeout(function () { loadOrders(false); loadBalance(); }, 12000);
-      }
-    }).catch(function (e) {
-      toast(e.message);
-    });
-  }
-
   function renderMe() {
     if (!localStorage.getItem(TOKEN_KEY)) {
       renderLoginPrompt();
@@ -1637,7 +1460,14 @@
   }
 
   /* ---------------- 路由 ---------------- */
+  var orders = createOrderViews({
+    $, api, esc, toast, fmtTime, createPagedList, renderLoginPrompt,
+    loggedIn: function () { return !!localStorage.getItem(TOKEN_KEY); }
+  });
+
   function render() {
+    shopRequest++;
+    orders.dispose();
     var hash = location.hash.replace(/^#/, '') || '/home';
     var parts = hash.split('/').filter(Boolean);
 
@@ -1653,7 +1483,7 @@
     if (parts[0] === 'user' && parts[1]) return renderUser(parts[1]);
     if (parts[0] === 'follows' && parts[1]) return renderFollowList(parts[1], 'follows');
     if (parts[0] === 'fans' && parts[1]) return renderFollowList(parts[1], 'fans');
-    if (parts[0] === 'orders') return renderOrders();
+    if (parts[0] === 'orders') return orders.renderOrders();
     if (parts[0] === 'shop' && parts[1]) return renderShop(parts[1]);
     if (parts[0] === 'blog' && parts[1] === 'new' && parts[2]) return renderBlogNew(parts[2]);
     if (parts[0] === 'blog' && parts[1]) return renderBlogDetail(parts[1]);

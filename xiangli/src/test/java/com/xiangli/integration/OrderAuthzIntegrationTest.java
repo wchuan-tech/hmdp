@@ -70,6 +70,10 @@ class OrderAuthzIntegrationTest extends AbstractIntegrationTest {
         orderMapper.insert(order);
 
         UserHolder.saveUser(userDto(1L));
+        assertFalse(voucherOrderService.cancelOrder(ORDER_ID).getSuccess());
+        assertEquals("订单不存在", voucherOrderService.useOrder(ORDER_ID).getErrorMsg());
+        assertEquals("订单不存在", voucherOrderService.refundOrder(ORDER_ID).getErrorMsg());
+        assertEquals(VoucherOrder.STATUS_UNPAID, orderMapper.selectById(ORDER_ID).getStatus());
         Result result = voucherOrderService.queryOrder(ORDER_ID);
 
         assertFalse(Boolean.TRUE.equals(result.getSuccess()), "越权读取不能成功");

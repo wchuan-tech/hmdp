@@ -562,7 +562,8 @@ com.xiangli.modules.ai
 ├── embedding/
 │   ├── EmbeddingProperties      # xiangli.ai.embedding.*
 │   ├── EmbeddingConfig          # 条件装配 embedding 模型 + SimpleVectorStore
-│   └── ShopVectorIndexer        # 增量索引 + 语义检索（超时/失败降级）
+│   ├── ShopVectorIndexer        # 重建调度、语义检索和超时降级
+│   └── ShopIndexWriter          # 增量写入、下架清理和索引持久化
 ├── mcp/
 │   ├── McpClientProperties     # xiangli.ai.mcp.* 配置
 │   ├── McpToolProvider         # 懒连接 + 失败降级 + 冷却
@@ -589,13 +590,16 @@ com.xiangli.modules.ai.service
 └── impl/AiServiceImpl  # 薄门面：5 个方法全部委托
 
 com.xiangli.modules.ai.chat
-├── AiChatOrchestrator  # 单路径编排（chat 29 行：prepare / assemble）
+├── AiChatOrchestrator  # 准备上下文、执行 Agent、组装回复
 ├── AiConversationSupport # 历史清洗 + 会话记忆读取
 ├── AiReplyAssembler    # 链接与 sources 组装
 └── AiRoute             # 事后标签：SIMPLE / AGENT
 
+com.xiangli.modules.ai.shop
+└── ShopSearchQuery     # 排除压测店铺，统一区域筛选和评分排序
+
 com.xiangli.modules.ai.retrieval
-└── AiRetrievalService  # 关键词表、区域/品类抽取、语义补位
+└── AiRetrievalService  # 区域和品类提取、关键词查询、品类兜底、语义补位
 
 com.xiangli.modules.ai.prompt
 └── AiPromptFactory     # prompt 文本、score10、draft/summary 提示词

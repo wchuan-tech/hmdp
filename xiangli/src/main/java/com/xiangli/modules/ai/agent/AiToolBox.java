@@ -1,6 +1,7 @@
 package com.xiangli.modules.ai.agent;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.xiangli.modules.ai.shop.ShopSearchQuery;
 import com.xiangli.modules.content.entity.Blog;
 import com.xiangli.modules.content.service.IBlogService;
 import com.xiangli.modules.shop.entity.Shop;
@@ -12,7 +13,9 @@ import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.stereotype.Component;
 
-import java.util.ArrayList;
+import java.util.Map;
+import java.util.Objects;
+import java.util.stream.Collectors;
 import java.util.List;
 
 import cn.hutool.core.util.StrUtil;
@@ -38,9 +41,6 @@ public class AiToolBox {
     public static final String SHOPS_KEY = "shops";
 
     private static final int LIMIT = 5;
-
-    /** 压测造的假店前缀，检索时排除 */
-    private static final String SEED_NAME_PREFIX = "seedshop";
 
     private final IShopService shopService;
     private final IBlogService blogService;
@@ -82,26 +82,15 @@ public class AiToolBox {
     }
 
     private ToolResult search(String keyword, String area) {
-        QueryWrapper<Shop> wrapper = new QueryWrapper<>();
-        wrapper.notLike("name", SEED_NAME_PREFIX);
-        if (StrUtil.isNotBlank(area)) {
-            wrapper.like("area", area);
-        }
+        QueryWrapper<Shop> wrapper = ShopSearchQuery.ranked(area);
         if (StrUtil.isNotBlank(keyword)) {
             wrapper.like("name", keyword);
         }
-        wrapper.orderByDesc("score").orderByDesc("comments").last("LIMIT " + LIMIT);
         List<Shop> shops = shopService.list(wrapper);
 
         // 名称里没有时退一步：只按区域给高分店，并在观察里说明，避免模型误以为同名
         if (shops.isEmpty() && StrUtil.isNotBlank(keyword)) {
-            QueryWrapper<Shop> fallback = new QueryWrapper<>();
-            fallback.notLike("name", SEED_NAME_PREFIX);
-            if (StrUtil.isNotBlank(area)) {
-                fallback.like("area", area);
-            }
-            fallback.orderByDesc("score").orderByDesc("comments").last("LIMIT " + LIMIT);
-            shops = shopService.list(fallback);
+            shops = shopService.list(ShopSearchQuery.ranked(area));
             if (!shops.isEmpty()) {
                 return new ToolResult("名称里没有含「" + keyword + "」的店，下面是该区域评分较高的店（不是同类）:\n"
                         + render(shops), shops);
@@ -143,13 +132,13 @@ public class AiToolBox {
         if (blogs.isEmpty()) {
             return new ToolResult("暂时没有热门笔记。", List.of());
         }
-        List<Shop> shops = new ArrayList<>();
+        List<Long> ids = blogs.stream().map(Blog::getShopId).filter(Objects::nonNull).distinct().toList();
+        Map<Long, Shop> byId = ids.isEmpty() ? Map.of() : shopService.listByIds(ids).stream()
+                .collect(Collectors.toMap(Shop::getId, shop -> shop));
+        List<Shop> shops = ids.stream().map(byId::get).filter(Objects::nonNull).toList();
         StringBuilder sb = new StringBuilder("热门笔记:\n");
         for (Blog blog : blogs) {
-            Shop shop = blog.getShopId() == null ? null : shopService.getById(blog.getShopId());
-            if (shop != null && shops.stream().noneMatch(s -> s.getId().equals(shop.getId()))) {
-                shops.add(shop);
-            }
+            Shop shop = blog.getShopId() == null ? null : byId.get(blog.getShopId());
             sb.append("- 《").append(StrUtil.blankToDefault(blog.getTitle(), "无标题"))
                     .append("》 点赞 ").append(blog.getLiked() == null ? 0 : blog.getLiked())
                     .append(shop == null ? "" : "，店铺：" + shop.getName())

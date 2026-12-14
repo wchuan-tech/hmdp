@@ -5,7 +5,7 @@
 ## 命名规则
 
 ```
-V<版本号>__<描述>.sql      例：V2__add_user_balance.sql
+V<版本号>__<描述>.sql      例：V3__add_user_balance.sql
 
 V        固定前缀（大写）
 版本号    数字，可带点：1、2、3、2.1
@@ -40,13 +40,24 @@ spring:
 | 版本 | 内容 |
 |---|---|
 | `V1__baseline.sql` | 截至 2026-12 的全量表结构（16 张表 + 索引） |
+| `V2__allow_voucher_repurchase.sql` | 已取消、已退款的订单释放购买资格 |
 
 `V1` 是从线上库 `mysqldump --no-data` 导出的快照，包含 `tb_user.balance`、`tb_pay_record`、`tb_async_task` 等后续演进的结果。
+
+### V2 重新抢购
+
+`V2__allow_voucher_repurchase.sql` 在 MySQL 8.0.13 及以上用函数索引替换旧的双列唯一索引。订单号仍是主键。
+同一用户同一张券，已取消（4）和已退款（6）的记录在索引第三项取 NULL，可以保留多条。其余状态取 1，最多一条。
+退款申请提交后仍占用资格，直到退款完成。
+
+升级时暂停旧版秒杀写入，等订单流消费完并核对待处理消息。对只有状态 4、6 历史订单的用户，
+从相应的 `seckill:order:{voucherId}` 集合删除遗留成员。清理标记不应再次增加库存。
+启用新版消费端后再开放抢购。存在重复购买历史后，不能直接恢复旧的双列唯一索引。
 
 ## 新增一次变更的步骤
 
 ```sql
--- 1) 新建文件：V2__add_shop_open_hours.sql
+-- 1) 新建文件：V3__add_shop_open_hours.sql
 ALTER TABLE tb_shop ADD COLUMN open_hours VARCHAR(64) NULL COMMENT '营业时间';
 
 -- 2) 重启应用（或执行 mvn flyway:migrate），Flyway 自动应用
@@ -78,7 +89,7 @@ Flyway upgrade recommended: MySQL 8.4 is newer than this version of Flyway
 
 **Q：改了 V1 之后启动报 checksum 不匹配？**
 
-不要改已执行的脚本。把变更写成新的 `V2__xxx.sql`。若确定要重来（仅限开发环境），
+不要改已执行的脚本。把变更写成新的 `V3__xxx.sql`。若确定要重来（仅限开发环境），
 
 ```sql
 DROP TABLE flyway_schema_history;

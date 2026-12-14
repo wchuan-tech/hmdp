@@ -165,7 +165,7 @@ docker compose down                # 停止（保留数据卷）
 - 启动：`pwsh -File tools/run-with-ai-key.ps1 -Port 8082`（从用户级环境变量注入 Key 后再启动）
 - 对话带库内检索：按「区域 + 品类」查库后再让模型回答，返回值带 `sources`
 - 前端：悬浮球小窗聊天、写笔记页「AI 帮我写」、店铺详情「AI 点评摘要」（均为点击触发）
-- **路由分流**：请求先判意图，分三条路走 —— 简单回答（0.6s）/ 单 Agent 循环（框架 tool calling 驱动）/ Plan-And-Execute（拆步骤再执行）
+- **单 Agent**：所有对话统一走带工具的 Agent（框架 tool calling 驱动），由模型自行决定是否查库；不再做意图路由
 - 分流用规则判定（可解释、不额外花一次模型调用），前端可用 `mode` 强制指定；回复里带 `route` 与 `steps` 便于排查
 - **舱壁隔离**：同时调用模型上限 16，超出立刻降级（不排队），保证 AI 再忙也不占用业务接口的 Tomcat 线程
 - 指标：`/actuator/metrics/xiangli.ai.inflight`、`/actuator/metrics/xiangli.ai.rejected`

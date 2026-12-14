@@ -36,6 +36,7 @@ class AiChatFallbackSmokeTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.data.fallback").value(true))
+                .andExpect(jsonPath("$.data.route").value("SIMPLE"))
                 .andExpect(jsonPath("$.data.reply").isNotEmpty());
     }
 }

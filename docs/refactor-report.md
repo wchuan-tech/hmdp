@@ -83,7 +83,7 @@
 |---|---:|---:|
 | `AiServiceImpl` 行数 | 748 | **59** |
 | `chat` 方法行数 | 106 | **29** |
-| 单文件最长方法 | 106 | 45（`PlanExecuteFlow.run` 63、`ShopVectorIndexer.lookup` 42 为既有代码，未动） |
+| 单文件最长方法 | 106 | 45（`ShopVectorIndexer.lookup` 42 为既有代码；`PlanExecuteFlow` 已在 L4 删除） |
 | 行覆盖 | 31.6% | **34.1%** |
 | 分支覆盖 | 23.6% | **27.7%** |
 
@@ -198,7 +198,7 @@ DLQ「先写后删」顺序、Redisson 看门狗锁语义、消费者命名（�
 | 145 组重复图（29.4 MB）仍在磁盘 | 按 A 方案只退出跟踪，未物理删除 |
 | ryuk 被禁用 | 异常退出可能留下容器，需手动 `docker rm -f` |
 | 前端分页 | 已去重（见第 5 节）；视觉回归未做像素断言 |
-| `PlanExecuteFlow.run` 63 行、`ShopVectorIndexer.lookup` 42 行 | 既有代码，任务禁止本阶段改动 |
+| `ShopVectorIndexer.lookup` 42 行 | 既有代码，任务禁止本阶段改动（`PlanExecuteFlow` 已在 L4 删除） |
 | MCP 连接建立、embedding 真实召回 | 无自动化测试，靠手测 |
 | 消费者崩溃恢复（`recoverOwnPending`） | 重试 / 死信已补用例；启动回捞仍需重启进程验证 |
 | E2E 测试数据（PAGETEST 评论） | 只用于本地回归；清理语句在 tools/e2e/seed.sql 顶部 |

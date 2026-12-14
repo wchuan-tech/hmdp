@@ -2,37 +2,37 @@ package com.xiangli.modules.ai.chat;
 
 import cn.hutool.core.util.StrUtil;
 import com.xiangli.modules.ai.AiBulkhead;
-import com.xiangli.modules.ai.AiClient;
 import com.xiangli.modules.ai.AiProperties;
 import com.xiangli.modules.ai.agent.AgentLoopFlow;
 import com.xiangli.modules.ai.agent.FlowResult;
-import com.xiangli.modules.ai.agent.PlanExecuteFlow;
 import com.xiangli.modules.ai.dto.ChatLink;
 import com.xiangli.modules.ai.dto.ChatMessage;
 import com.xiangli.modules.ai.dto.ChatReply;
 import com.xiangli.modules.ai.memory.AiChatMemory;
 import com.xiangli.modules.ai.prompt.AiPromptFactory;
 import com.xiangli.modules.ai.retrieval.AiRetrievalService;
-import com.xiangli.modules.ai.router.AiIntentRouter;
-import com.xiangli.modules.ai.router.AiRoute;
 import com.xiangli.modules.shop.entity.Shop;
 import com.xiangli.modules.shop.service.IShopService;
-import jakarta.annotation.Resource;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
-import java.util.stream.Collectors;
+import java.util.Locale;
 
 /**
- * 对话编排：准备上下文 → 选路 → 执行 → 组装回复。
+ * 对话编排：准备上下文 → 交给单 Agent → 组装回复。
  * <p>
- * 从 {@code AiServiceImpl.chat} 拆出来，四段各自一个方法，主流程 ≤40 行。
- * 行为与拆分前逐条对齐：空输入问候、无 Key 演示、舱壁快速失败、异常降级、
- * 只在成功时写记忆。
+ * <b>L4：不做意图路由。</b>没有「先判断走哪条链」这一步：
+ * 空消息给问候、无 Key 给演示、舱壁满给忙碌，其余全部进同一个带工具的 Agent，
+ * 由模型自己决定要不要查库（见 {@link AgentLoopFlow}）。
+ * <p>
+ * {@code prepare()} 仍然保留：关键词检索 + 语义补位 + 提示词上下文 + 预生成 links，
+ * 这些是「上下文预加载」，不是分流；删了会让回答质量下降。
+ * <p>
+ * {@code route} 字段现在是**事后标签**：实际调过工具 → AGENT，否则 SIMPLE，
+ * 前端据此决定要不要显示「N 步」角标，语义与改造前一致。
  */
 @Slf4j
 @Component
@@ -55,12 +55,12 @@ public class AiChatOrchestrator {
 
     private static final String ERROR_REPLY = "我这会儿有点忙，稍后再试试？也可以先看看店铺详情里的「AI 点评摘要」。";
 
+    /** mode=plan 的兼容提示：入口还在，但不再走规划流程 */
+    static final String DEPRECATED_PLAN_NOTE = "mode=plan 已废弃，统一走 Agent";
+
     private final AiProperties aiProperties;
-    private final AiClient aiClient;
     private final IShopService shopService;
-    private final AiIntentRouter intentRouter;
     private final AgentLoopFlow agentLoopFlow;
-    private final PlanExecuteFlow planExecuteFlow;
     private final AiBulkhead aiBulkhead;
     private final AiChatMemory aiChatMemory;
     private final AiConversationSupport conversation;
@@ -75,32 +75,47 @@ public class AiChatOrchestrator {
         }
 
         String latestUser = AiConversationSupport.lastUserText(safe);
-        AiIntentRouter.Decision decision = intentRouter.decide(latestUser, mode);
         List<String> steps = new ArrayList<>();
-        steps.add("路由：" + decision.route().label() + "（" + decision.reason() + "）");
+        noteDeprecatedMode(mode, steps);
 
         if (!aiProperties.usable()) {
-            return new ChatReply(DEMO_REPLY, true, List.of(), List.of(), decision.route().name(), steps);
+            return new ChatReply(DEMO_REPLY, true, List.of(), List.of(), AiRoute.SIMPLE.name(), steps);
         }
         if (!aiBulkhead.tryAcquire()) {
             steps.add("舱壁已满（" + aiBulkhead.active() + "/" + aiBulkhead.maxConcurrent() + "），直接降级");
-            return new ChatReply(BUSY_REPLY, true, List.of(), List.of(), decision.route().name(), steps);
+            return new ChatReply(BUSY_REPLY, true, List.of(), List.of(), AiRoute.SIMPLE.name(), steps);
         }
 
         try {
-            Prepared prepared = prepare(safe, shopId, decision, latestUser, rawConversationId, steps);
-            return assemble(prepared);
+            return assemble(prepare(safe, shopId, latestUser, rawConversationId, steps));
         } catch (Exception e) {
             log.warn("AI 对话失败，降级为提示语：{}", e.getMessage());
-            return new ChatReply(ERROR_REPLY, true, List.of(), List.of(), decision.route().name(), steps);
+            return new ChatReply(ERROR_REPLY, true, List.of(), List.of(), AiRoute.SIMPLE.name(), steps);
         } finally {
             aiBulkhead.release();
         }
     }
 
-    /** 准备历史、当前店铺、检索结果、链接与上下文 */
-    private Prepared prepare(List<ChatMessage> safe, Long shopId, AiIntentRouter.Decision decision,
-                             String latestUser, String rawConversationId, List<String> steps) {
+    /**
+     * {@code mode} 已废弃：保留字段只为不破坏外部调用方。
+     * <p>
+     * 只有 plan 系列值会留一条说明，方便旧演示脚本自证「为什么没有规划过程了」；
+     * 其余值静默忽略，不改变任何路径。
+     */
+    private static void noteDeprecatedMode(String mode, List<String> steps) {
+        if (StrUtil.isBlank(mode)) {
+            return;
+        }
+        String normalized = mode.trim().toLowerCase(Locale.ROOT);
+        if (normalized.equals("plan") || normalized.equals("plan_execute")
+                || normalized.equals("plan-execute") || normalized.equals("planandexecute")) {
+            steps.add(DEPRECATED_PLAN_NOTE);
+        }
+    }
+
+    /** 上下文预加载：历史、当前店铺、检索结果、链接、提示词（不再负责分流） */
+    private Prepared prepare(List<ChatMessage> safe, Long shopId, String latestUser,
+                             String rawConversationId, List<String> steps) {
         String conversationId = StrUtil.trimToNull(rawConversationId);
         boolean memoryEnabled = conversationId != null && aiProperties.getMemory().isEnabled();
         List<ChatMessage> history = memoryEnabled
@@ -131,43 +146,20 @@ public class AiChatOrchestrator {
         }
         assembler.mergeLinks(links, related);
 
-        return new Prepared(decision, steps, history, related, context, links,
+        return new Prepared(steps, history, related, context, links,
                 memoryEnabled, conversationId, latestUser);
     }
 
-    /** 按路由执行，并组装最终回复（含写记忆） */
+    /** 唯一的执行体：带工具的 Agent；route 由实际工具调用次数反推 */
     private ChatReply assemble(Prepared p) {
-        FlowResult flow = switch (p.decision().route()) {
-            case AGENT -> agentLoopFlow.run(p.history(), p.context());
-            case PLAN_EXECUTE -> planExecuteFlow.run(p.history(), p.context());
-            case SIMPLE -> null;
-        };
-
-        if (flow == null) {
-            if (p.decision().route() != AiRoute.SIMPLE) {
-                p.steps().add("复杂流程没有产出结果，退回简单回答");
-            }
-            return remember(simpleReply(p), p.memoryEnabled(), p.conversationId(), p.latestUser());
-        }
+        FlowResult flow = agentLoopFlow.run(p.history(), p.context());
 
         assembler.mergeLinks(p.links(), flow.shops());
         p.steps().addAll(flow.steps());
         List<String> sources = assembler.collectSources(p.related(), flow.shops());
-        return remember(new ChatReply(flow.reply(), false, sources, p.links(),
-                p.decision().route().name(), p.steps()),
+        String route = flow.toolCalls() > 0 ? AiRoute.AGENT.name() : AiRoute.SIMPLE.name();
+        return remember(new ChatReply(flow.reply(), false, sources, p.links(), route, p.steps()),
                 p.memoryEnabled(), p.conversationId(), p.latestUser());
-    }
-
-    /** 简单流程：一次调用直接回答 */
-    private ChatReply simpleReply(Prepared p) {
-        List<Map<String, String>> payload = new ArrayList<>(p.history().size() + 1);
-        payload.add(Map.of("role", "system", "content", p.context()));
-        for (ChatMessage message : p.history()) {
-            payload.add(Map.of("role", message.role(), "content", message.content()));
-        }
-        String reply = aiClient.chatMessages(payload).trim();
-        List<String> sources = p.related().stream().map(Shop::getName).collect(Collectors.toList());
-        return new ChatReply(reply, false, sources, p.links(), p.decision().route().name(), p.steps());
     }
 
     /**
@@ -186,9 +178,8 @@ public class AiChatOrchestrator {
     }
 
     /** 一次对话准备好的上下文 */
-    private record Prepared(AiIntentRouter.Decision decision, List<String> steps,
-                            List<ChatMessage> history, List<Shop> related, String context,
-                            List<ChatLink> links, boolean memoryEnabled, String conversationId,
-                            String latestUser) {
+    private record Prepared(List<String> steps, List<ChatMessage> history, List<Shop> related,
+                            String context, List<ChatLink> links, boolean memoryEnabled,
+                            String conversationId, String latestUser) {
     }
 }

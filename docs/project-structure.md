@@ -85,7 +85,6 @@ modules/ai
 ├── memory/                       会话记忆
 ├── embedding/                    向量索引
 ├── mcp/                          MCP 工具接入
-└── router/                       意图路由
 ````
 
 `AiServiceImpl` 从 748 行降到 59 行，只保留 5 个委托方法；

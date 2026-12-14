@@ -10,7 +10,7 @@ import java.util.List;
  *
  * @param messages       历史消息（前端只传 user / assistant，system 由后端拼）
  * @param shopId         当前所在的店铺 id，可选；带上后助手能结合这家店回答
- * @param mode           可选的强制路由：simple / agent / plan；不传则按规则自动判断
+ * @param mode           已废弃：统一走 Agent，传 plan 只会在 steps 里得到一条弃用提示；保留字段仅为兼容旧调用方
  * @param conversationId 可选的服务端会话 id；传了且开启记忆时，历史由服务端持有
  */
 public record ChatRequest(

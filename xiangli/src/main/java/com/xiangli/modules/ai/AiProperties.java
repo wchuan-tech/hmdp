@@ -49,8 +49,6 @@ public class AiProperties {
     /** 单 Agent 循环里工具调用次数的上限（软上限：超限后先注入终止指令，再超才降级） */
     private int agentMaxSteps = 4;
 
-    /** Plan-And-Execute 最多拆几个子任务 */
-    private int planMaxSteps = 5;
     /** 软预算（毫秒）：只在单次模型调用与每次工具执行前检查，不保证在预算处硬中断 */
     private int agentTimeoutMillis = 25000;
 

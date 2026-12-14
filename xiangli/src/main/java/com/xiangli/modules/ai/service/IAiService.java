@@ -47,7 +47,7 @@ public interface IAiService {
     /**
      * 多轮对话，可指定处理路径。
      *
-     * @param mode simple / agent / plan；为空则自动判断
+     * @param mode 已废弃（统一走 Agent），保留仅为兼容旧调用方
      */
     default ChatReply chat(List<ChatMessage> messages, Long shopId, String mode) {
         return chat(messages, shopId, mode, null);
@@ -57,10 +57,10 @@ public interface IAiService {
      * 多轮对话，可指定处理路径与会话 id。
      * <p>
      * 路由分三条：简单回答、单 Agent 循环、Plan-And-Execute，
-     * 判定逻辑见 {@code AiIntentRouter}。
+     * 判定逻辑见 {@code AiChatOrchestrator}（L4 之后统一走单 Agent，不再做意图路由）。
      * 传了 {@code conversationId} 且开启记忆时，历史由服务端维护，前端只需带最新一句话。
      *
-     * @param mode           simple / agent / plan；为空则自动判断
+     * @param mode           已废弃（统一走 Agent），保留仅为兼容旧调用方
      * @param conversationId 服务端会话 id；为空则退回前端回放历史
      */
     ChatReply chat(List<ChatMessage> messages, Long shopId, String mode, String conversationId);

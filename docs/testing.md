@@ -12,7 +12,7 @@
 
 | 层次 | 定义 | 依赖 | 数量 |
 |---|---|---|---|
-| 单元测试 | 只测一个类，外部依赖全部 mock 或内存实现 | 无（不启 Spring） | 65 |
+| 单元测试 | 只测一个类，外部依赖全部 mock 或内存实现 | 无（不启 Spring） | 57 |
 | 集成测试 | `@SpringBootTest`，真实 MySQL（`xiangli_test`）+ 真实 Redis | MySQL + Redis | 11 |
 | 冒烟测试 | 启动完整 Web 上下文，打一次 `/ai/chat`，确认无 Key 时降级 | MySQL + Redis | 1（含在集成 11 里） |
 | 容器集成 | Testcontainers 起 MySQL + Redis，`@Tag("integration")` | Docker | 9（`mvn test -Pintegration`） |
@@ -25,18 +25,17 @@ AI 链路改动频繁，一次绿灯不代表稳定，所以记录连续 3 轮�
 
 ## 2. 测试清单
 
-### 2.1 单元测试（65）
+### 2.1 单元测试（57）
 
 | 测试类 | 用例 | 耗时* | 覆盖什么 |
 |---|---:|---:|---|
-| `AiIntentRouterTest` | 10 | 0.010s | 三种路由的判定规则、前端 `mode` 优先级、大小写、未知 mode、空输入 |
-| `AgentLoopFlowTest` | 8 | 3.506s | 编排层：直接回答、工具轨迹、空回答回落、调用失败上抛、并发隔离、超限/超时兜底（T-01） |
+| `AgentLoopFlowTest` | 9 | 3.506s | 编排层：直接回答、工具轨迹、空回答回落、调用失败上抛、并发隔离、超限/超时兜底（T-01）、工具计数 |
 | `TracedToolCallingManagerTest` | 6 | 0.065s | 框架钩子：轨迹记录、超限终止指令、二次超限抛 `TOOL_LIMIT`、工具异常转文本、无 trace 透传、超时 |
 | `AiToolRegistryTest` | 5 | 1.044s | 本地 + MCP 工具合并、重名加 `mcp_` 前缀、总数上限 20、MCP 异常转文本 |
 | `AiChatMemoryTest` | 5 | 0.009s | 窗口截断、LRU 淘汰、内容清洗、清空、空 id |
 | `AmapShopMapperTest` | 4 | 0.035s | 高德 POI → 实体字段映射 |
 | `ShopVectorIndexerTest` | 4 | 0.581s | 索引构建、语义排序、增量删除、embedding 异常降级 |
-| `AiChatOrchestratorTest` | 4 | 0.050s | 记忆写入时机：成功写、降级不写、未开启不写、空问题不写 |
+| `AiChatOrchestratorTest` | 5 | 0.050s | L4 单路径：空消息/无 Key/工具计数反推 route/mode=plan 弃用；记忆写入时机 |
 | `AiConversationSupportTest` | 4 | 0.040s | 历史清洗：截断、10 条上限、角色归一、合并去重 |
 | `AiRetrievalServiceTest` | 5 | 0.052s | 语义补位：命中≥3 不走向量、去重合并、封顶 5、看单店不补位 |
 | `AiReplyAssemblerTest` | 2 | 0.010s | sources 去重保序、links 按 id 去重 |
@@ -78,13 +77,13 @@ mvn -q test
 - 67 个用例 = 62 执行 + 5 跳过（当时含 `@Disabled` 的手工造数工具）
 - 三轮耗时波动 **±0.5s（约 2%）**，无偶发失败
 
-> 上表是阶段 3 的口径。T-01/T-08 之后为 **76 用例、0 跳过**（含 11 个本地集成）。
+> 上表是阶段 3 的口径。T-01/T-08 之后为 76 用例；**L4 删除 10 个路由用例、补 2 个后为 68 用例、0 跳过**（含 11 个本地集成）。
 
 ### 3.2 分层执行
 
 | 范围 | 命令 | 用例 | 耗时 |
 |---|---|---:|---:|
-| 只跑单元 | `mvn -q "-Dtest=!OrderStateMachineTest,!AiChatFallbackSmokeTest" test` | 65 | 11.6s |
+| 只跑单元 | `mvn -q "-Dtest=!OrderStateMachineTest,!AiChatFallbackSmokeTest" test` | 57 | 11.6s |
 | 只跑集成 | `mvn -q "-Dtest=OrderStateMachineTest,AiChatFallbackSmokeTest" test` | 11 | 24.1s |
 | 打包 | `mvn -q -DskipTests package` | — | 产出 69.9 MB jar |
 
@@ -188,6 +187,7 @@ mvn -q org.jacoco:jacoco-maven-plugin:0.8.12:prepare-agent test `
 | 日期 | 用例总数 | 执行 | 失败 | 行覆盖 | 备注 |
 |---|---:|---:|---:|---:|---|
 | 2026-12-13 | 85 | 76（默认）+ 9（容器集成） | 0 | 34.1% / 27.7% | 新增路由/纯函数/消费者共 33 个用例；T-01 补 2 个超限兜底；T-08 删除 5 个 `@Disabled` 手工工具（-5 跳过） |
+| 2026-12-14 | 77 | 68（默认）+ 9（容器集成） | 0 | —（未重测） | L4 删除意图路由：删除 10 个路由用例，补 1 个工具计数用例、1 个单路径用例（68 + 9 = 77） |
 | 2026-12-12 | 57 | 52 | 0 | 31.2% | Agent 循环改造后的基线 |
 
 > 用例总数包含 `@Disabled` 的 5 个手工工具方法，所以「执行数」比总数少 5。

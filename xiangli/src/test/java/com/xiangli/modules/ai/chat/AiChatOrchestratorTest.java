@@ -1,15 +1,15 @@
 package com.xiangli.modules.ai.chat;
 
 import com.xiangli.modules.ai.AiBulkhead;
-import com.xiangli.modules.ai.AiClient;
 import com.xiangli.modules.ai.AiProperties;
 import com.xiangli.modules.ai.agent.AgentLoopFlow;
-import com.xiangli.modules.ai.agent.PlanExecuteFlow;
+import com.xiangli.modules.ai.agent.FlowResult;
+import com.xiangli.modules.ai.dto.ChatMessage;
 import com.xiangli.modules.ai.dto.ChatReply;
 import com.xiangli.modules.ai.memory.AiChatMemory;
 import com.xiangli.modules.ai.prompt.AiPromptFactory;
 import com.xiangli.modules.ai.retrieval.AiRetrievalService;
-import com.xiangli.modules.ai.router.AiIntentRouter;
+import com.xiangli.modules.shop.entity.Shop;
 import com.xiangli.modules.shop.service.IShopService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -17,69 +17,135 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
-import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 /**
- * 记忆写入时机的测试（从旧 {@code AiServiceImplMemoryTest} 迁移过来）。
+ * L4 编排测试：没有路由，只有一条 Agent 路径。
  * <p>
- * 降级回复写进记忆会让下一轮模型把「我有点忙」当成自己说过的话，这是必须防住的。
+ * {@code route} 是事后标签——按实际工具调用次数反推，不再是事前决策。
  */
 class AiChatOrchestratorTest {
 
+    private AiProperties properties;
+    private AgentLoopFlow agentLoopFlow;
+    private AiBulkhead bulkhead;
     private AiChatMemory chatMemory;
+    private AiConversationSupport conversation;
+    private AiRetrievalService retrieval;
+    private AiPromptFactory promptFactory;
     private AiChatOrchestrator orchestrator;
 
     @BeforeEach
     void setUp() {
+        properties = new AiProperties();
+        properties.setApiKey("test-key");
+
+        agentLoopFlow = mock(AgentLoopFlow.class);
+        bulkhead = mock(AiBulkhead.class);
+        when(bulkhead.tryAcquire()).thenReturn(true);
+        when(bulkhead.active()).thenReturn(1);
+        when(bulkhead.maxConcurrent()).thenReturn(16);
+
+        conversation = mock(AiConversationSupport.class);
+        when(conversation.sanitize(anyList())).thenReturn(List.of(new ChatMessage("user", "你好")));
+
+        retrieval = mock(AiRetrievalService.class);
+        when(retrieval.extract(anyList())).thenReturn(new AiRetrievalService.Extracted(null, null));
+        when(retrieval.mergeSemantic(anyList(), any(), anyBoolean()))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        promptFactory = mock(AiPromptFactory.class);
+        when(promptFactory.buildChatSystem(nullable(Shop.class), anyList(), anyBoolean(),
+                nullable(String.class))).thenReturn("system");
+
         chatMemory = mock(AiChatMemory.class);
-        // 构造注入：只有 remember 用到 chatMemory，其余协作者给 mock 即可
-        orchestrator = new AiChatOrchestrator(
-                mock(AiProperties.class), mock(AiClient.class), mock(IShopService.class),
-                mock(AiIntentRouter.class), mock(AgentLoopFlow.class), mock(PlanExecuteFlow.class),
-                mock(AiBulkhead.class), chatMemory, mock(AiConversationSupport.class),
-                mock(AiRetrievalService.class), mock(AiPromptFactory.class), mock(AiReplyAssembler.class));
+        orchestrator = new AiChatOrchestrator(properties, mock(IShopService.class), agentLoopFlow,
+                bulkhead, chatMemory, conversation, retrieval, promptFactory, new AiReplyAssembler());
     }
 
     @Test
-    @DisplayName("成功回答：写一次问答，并原样返回")
-    void successful_reply_is_remembered() {
-        ChatReply reply = new ChatReply("推荐海底捞", false, List.of(), List.of());
+    @DisplayName("空消息：直接返回问候，不碰 Agent")
+    void empty_messages_return_greeting() {
+        when(conversation.sanitize(anyList())).thenReturn(List.of());
 
-        ChatReply returned = orchestrator.remember(reply, true, "c1", "推荐一家火锅店");
+        ChatReply reply = orchestrator.chat(List.of(), null, null, null);
 
-        assertSame(reply, returned);
-        verify(chatMemory).addTurn("c1", "推荐一家火锅店", "推荐海底捞");
+        assertTrue(reply.reply().contains("我是巷里的探店助手"));
+        assertEquals("SIMPLE", reply.route());
+        assertEquals(0, reply.steps().size());
+        verify(agentLoopFlow, never()).run(anyList(), anyString());
     }
 
     @Test
-    @DisplayName("降级回复：不写记忆")
-    void fallback_reply_is_not_remembered() {
-        ChatReply reply = new ChatReply("我这会儿有点忙", true, List.of(), List.of());
+    @DisplayName("没有配置 Key：演示降级，route 仍是 SIMPLE")
+    void without_key_returns_demo_reply() {
+        properties.setApiKey("");
 
-        orchestrator.remember(reply, true, "c1", "推荐一家火锅店");
+        ChatReply reply = orchestrator.chat(messages(), null, null, null);
 
-        verify(chatMemory, never()).addTurn(anyString(), any(), any());
+        assertTrue(reply.fallback());
+        assertTrue(reply.reply().contains("演示模式"));
+        assertEquals("SIMPLE", reply.route());
+        verify(agentLoopFlow, never()).run(anyList(), anyString());
     }
 
     @Test
-    @DisplayName("记忆未开启：即使成功也不写")
-    void disabled_memory_does_not_write() {
-        orchestrator.remember(new ChatReply("回答", false, List.of(), List.of()), false, "c1", "问题");
+    @DisplayName("Agent 没调工具：route=SIMPLE，steps 只有模型自己的轨迹")
+    void no_tool_call_is_simple() {
+        when(agentLoopFlow.run(anyList(), anyString()))
+                .thenReturn(new FlowResult("直接回答", List.of("模型给出最终回答"), List.of(), 0));
 
-        verifyNoInteractions(chatMemory);
+        ChatReply reply = orchestrator.chat(messages(), null, null, null);
+
+        assertEquals("直接回答", reply.reply());
+        assertEquals("SIMPLE", reply.route());
+        assertFalse(reply.fallback());
+        assertEquals(List.of("模型给出最终回答"), reply.steps());
     }
 
     @Test
-    @DisplayName("用户问题为空：不写")
-    void blank_user_text_is_not_remembered() {
-        orchestrator.remember(new ChatReply("回答", false, List.of(), List.of()), true, "c1", "   ");
+    @DisplayName("Agent 调过工具：route=AGENT，links 与 sources 都带上")
+    void tool_calls_make_it_agent() {
+        Shop shop = new Shop();
+        shop.setId(1L);
+        shop.setName("店A");
+        when(agentLoopFlow.run(anyList(), anyString()))
+                .thenReturn(new FlowResult("查到店A", List.of("第 1 次工具调用：searchShop → 店A"), List.of(shop), 2));
 
-        verifyNoInteractions(chatMemory);
+        ChatReply reply = orchestrator.chat(messages(), null, null, null);
+
+        assertEquals("AGENT", reply.route());
+        assertEquals(1, reply.links().size());
+        assertEquals(1L, reply.links().get(0).id());
+        assertEquals(List.of("店A"), reply.sources());
+        assertTrue(reply.steps().get(0).contains("第 1 次工具调用"));
+    }
+
+    @Test
+    @DisplayName("mode=plan：只留一条弃用提示，仍然走 Agent")
+    void plan_mode_is_deprecated_but_does_not_break() {
+        when(agentLoopFlow.run(anyList(), anyString()))
+                .thenReturn(new FlowResult("普通回答", List.of("模型给出最终回答"), List.of(), 0));
+
+        ChatReply reply = orchestrator.chat(messages(), null, "plan", null);
+
+        assertEquals(AiChatOrchestrator.DEPRECATED_PLAN_NOTE, reply.steps().get(0));
+        assertEquals("SIMPLE", reply.route());
+        verify(agentLoopFlow).run(anyList(), anyString());
+    }
+
+    private static List<ChatMessage> messages() {
+        return List.of(new ChatMessage("user", "你好"));
     }
 }

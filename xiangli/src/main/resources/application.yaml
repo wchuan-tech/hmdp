@@ -116,9 +116,8 @@ xiangli:
     summary-cache-seconds: 21600
     comment-limit: 30
     comment-max-chars: 120
-    # 路由分流：单 Agent 循环最多调几次工具 / Plan 最多拆几步 / 总耗时预算
+    # 单 Agent：工具调用上限 / 总耗时预算（不再有 Plan 分支）
     agent-max-steps: 4
-    plan-max-steps: 5
     agent-timeout-millis: 25000
     # 舱壁：限制同时调用模型的请求数，超出的立刻降级（不排队）
     bulkhead:

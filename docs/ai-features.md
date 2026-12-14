@@ -277,33 +277,49 @@ links.add(new ChatLink("shop", shop.getId(), shop.getName(), "#/shop/" + shop.ge
 
 ---
 
-### 3.7 路由分流：简单回答 / 单 Agent / Plan-And-Execute
+### 3.7 单 Agent：不做路由（L4）
 
-**问题**：所有问题都走「一次模型调用」有两个毛病：
+**定位**：所有对话走同一条链——带工具的 Agent，由模型自己决定要不要查库。
+没有「先判意图、再走三条路」这一层了。
 
-- 寒暄也调用一次模型，浪费延迟和 token；
-- “规划一天行程”“对比两家店”这种复合问题，一次调用答不全，容易漏步骤。
+换来的：少一层决策、少一份需要持续维护的硬编码词表。
 
-**做法**：请求进来先判路由，再走对应流程。
+**代价（明确接受，不粉饰）**：
 
-| 路径 | 适用 | 行为 | 典型耗时 |
-|---|---|---|---|
-| `SIMPLE` | 寒暄、闲聊、当前店铺的直接问答 | 一次调用 | 0.6~1.6s |
-| `AGENT` | 需要查库（推荐、评分、营业时间、热门笔记） | 模型循环“思考 → 调工具 → 看结果” | 1~3s |
-| `PLAN_EXECUTE` | 规划、对比、多问句 | 先拆子任务，再逐步执行，最后汇总 | 3~5s |
+1. 寒暄类问题也要带工具 schema（3 个工具的 JSON Schema 每次都在 prompt 里）；
+2. 多问句/规划类问题不再有「先拆步骤再执行」的结构，靠模型一次带多次工具调用完成，复杂问题可能不如 Plan 流程周全；
+3. `mode=plan` 的演示入口消失（字段保留，但只回一条弃用提示）；
+4. 模型有可能对「你好」也调一次工具——实测 3 次均未调用，但这是模型行为，不是代码保证。
 
-**判定用规则，不用模型分类**：分类本身要一次调用，简单问题等于多花钱；
-而且没配 Key 时模型分类直接失效。规则还能解释“为什么走这条路”，返回里带 `steps`。
+**为什么删路由**：旧规则有两个已知误判——
 
-```java
-// AiIntentRouter
-int questions = 问号数量;
-if (questions >= 2 || 命中规划词) return PLAN_EXECUTE;   // 规划/安排/行程/攻略/对比/分别…
-if (命中查询词)                 return AGENT;           // 推荐/附近/评分/营业/优惠券…
-return SIMPLE;
+- `？？`：`count('?') + count('？')` 把连续两个问号算成两个问句，直接判成 `PLAN_EXECUTE`；
+- `哪一家`：词表里写的是 `哪家`，用户说「哪一家店更好」匹配不到，反而落回 `SIMPLE`。
+
+路由的唯一收益是「寒暄不查库、省一次调用」，这部分现在由模型自己决定是否调工具来承担；
+代价是每次请求都带工具 schema。这是一笔明确的交换，不是免费的午餐。
+
+**单路径**（`AiChatOrchestrator#chat`）：
+
+```
+空消息  → GREETING
+无 Key  → DEMO_REPLY（fallback=true）
+舱壁满  → BUSY_REPLY（fallback=true）
+其余    → prepare()：检索 + 语义补位 + 提示词上下文 + 预生成 links
+        → AgentLoopFlow#run()：框架 tool calling，模型自己决定调不调工具
+        → assemble()：links / sources / steps / route
 ```
 
-前端也可以强制：`POST /ai/chat {"mode":"agent"}`，方便演示和排查。
+`prepare()` 保留，但口径变了：它是「上下文预加载」，不再服务分流。
+删了它，回答质量会下降（推荐类问题就没有预检索的店名可依据）。
+
+**`route` 改成事后标签**：`toolCalls > 0 → AGENT`，否则 `SIMPLE`。
+前端 `AI_ROUTE_LABEL` 一行没改：`SIMPLE` 不显示角标，`AGENT` 显示「单 Agent 循环（N 步）」。
+有一个可见变化要知道：以前「看单店问答」按规则强行标 `AGENT`（即使没调工具），
+现在如实标 `SIMPLE`，角标会消失——这不是 bug，是标签从「事前决策」变成「事后事实」。
+
+**`mode` 参数已废弃**：字段保留（删了会破坏外部调用方），传 `plan` 不报错、不改路径，
+只在 `steps` 里加一条「mode=plan 已废弃，统一走 Agent」，方便旧演示脚本自证行为变化。
 
 **Agent 循环**（`AgentLoopFlow` + `TracedToolCallingManager`）由 Spring AI 框架驱动：
 
@@ -322,41 +338,9 @@ tool:      { role: "tool", tool_call_id: "call-1", content: "麦当劳…｜评�
 assistant: { content: "麦当劳的营业时间是 09:00-22:00…" }
 ```
 
-我们只在两个位置挂钩（一个 `ToolCallingManager` 装饰器，用 `@Bean` 覆盖框架默认实现——
-`ToolCallingAutoConfiguration.toolCallingManager` 带 `@ConditionalOnMissingBean`，实测生效）：
-
-| 钩子 | 位置 | 做什么 |
-|---|---|---|
-| A | 每次工具执行后 | 写一条 `steps`（`第 N 次工具调用：name(args) → 结果首行`）、收集命中的 `Shop` |
-| B | 次数达到上限 | 回填「已达上限，不要再调用工具」并只放一轮；再要工具就抛 `TOOL_LIMIT` |
-
-### 从自造 JSON 协议换到框架 tool calling：换与不换的账
-
-**旧方案当时为什么合理**：模型无关（只要会输出 JSON）、没配 Key 也能演示、纯字符串用 mock 就能测。
-
-**旧方案的真实成本**：手写括号配对、格式纠正（最多重试 1 次）、相同参数重复拦截、
-每轮把 trace 重新拼进 prompt——这些在 `AgentLoopFlow` 里约占 160 行纯补丁代码。
-
-**这次的实际改动量**：
-
-| 项 | 行数 |
-|---|---|
-| `AgentLoopFlow` 删除 | −177（文件从 263 行降到 133 行） |
-| `AiClient` / `AiProperties` 小改 | +40 |
-| 新增 `TracedToolCallingManager` | 165 |
-| 新增 `AgentTrace` | 110 |
-| 新增 `AiToolCallingConfig`（注册 bean） | 39 |
-
-**代码总量其实变多了**（−177 → +354）。换来的是：协议不再自己维护、轨迹与次数上限集中在一个扩展点、
-并行 tool_calls 交给框架处理。这是「把补丁从业务类挪到框架扩展点」的交易，不是纯粹的减法。
-
-**丢掉的**：模型必须支持 `tools`（DeepSeek / OpenAI / 通义都支持）；不再有「格式纠正」这类兜底
-——协议层已经不会出现「模型输出了一坨没法解析的文本」这种问题。
-
-**工具调用次数上限是软上限**：框架的模型实现会递归执行工具循环，我们只能在每次工具执行处拦截。
-到 `agentMaxSteps` 后先注入终止指令（只给一轮机会），若模型仍然要工具，抛 `TOOL_LIMIT`
-由上层降级成兜底文案——**不是第 4 次就硬停**。
-同理 `agentTimeoutMillis` 是软预算：只在模型调用前和工具执行前检查，无法硬中断进行中的请求。
+框架 tool calling 的往返形状与钩子（A 记轨迹 / B 限次数）没有变，详见 3.6；
+这里只强调：**上限/超时不再丢已查数据**（T-01）——到预算后由 `AgentTrace#partialAnswer`
+把最后一条工具结果交回给用户，而不是整段降级成「我有点忙」。
 
 **工具集**（`AiToolBox`，全部只读，`@Tool` 注解）：
 
@@ -366,35 +350,36 @@ assistant: { content: "麦当劳的营业时间是 09:00-22:00…" }
 | `shopDetail` | `shopId` | 单店详情 |
 | `hotBlogs` | — | 热门笔记 + 所属店铺 |
 
-工具返回给模型的是纯文本（`PlainTextToolResultConverter` 透传，避免默认 JSON 序列化多一层引号）；
-命中的店铺实体通过 `ToolContext` 旁路传回，用于生成可点击链接——
-和 3.6 的原则一致：**链接永远来自真实记录，不让模型拼。**
-不用 ThreadLocal / 静态变量，避免并发下串数据。
+工具返回纯文本（`PlainTextToolResultConverter` 透传），命中的 `Shop` 通过 `ToolContext` 旁路收集，
+链接永远来自真实记录。
 
-**Plan-And-Execute**（`PlanExecuteFlow`）：
+**实测**（DeepSeek，真实 Key，2026-12-14，改造后）：
 
-```
-规划：{"steps":["中午吃什么","下午去哪","晚上吃什么"]}
-执行：逐个跑，每一步能看到前面几步的结果
-汇总：合成一段自然回答，不罗列编号
-```
+| 输入 | route | 工具调用 | 耗时（多次样本） | links |
+|---|---|---|---:|---:|
+| 你好 | SIMPLE | 无 | 0.47s / 0.53s / 0.76s | 0 |
+| 推荐临桂区评分高的店 | SIMPLE | 无（上下文已带 5 家店） | 0.76s | 5 |
+| 这家店营业时间是几点（shopId=2） | SIMPLE | 无（上下文已够） | 0.43s / 0.49s / 0.50s | 1 |
+| 帮我查一下店铺 id 2 的营业时间和评分 | AGENT | `shopDetail` ×1 | 0.90s | 1 |
+| 最近最火的探店笔记有哪些 | AGENT | `hotBlogs` ×1 | 1.30s / 1.39s / 1.66s | 5 |
+| 临桂一日游怎么安排？中午吃什么？（`mode=plan`） | SIMPLE | 无 | 0.85s | 5 |
 
-规划输出解析失败时返回 `null`，上层自动退回简单流程，不会让用户看到报错。
+**成本对比**（旧数据取自本文改造前的记录；没有真实测量的格子写「—」，不编）：
 
-**实测**（DeepSeek，真实 Key；改造后重测）：
+| 输入 | 旧 route | 旧耗时 | 新 route | 新耗时 |
+|---|---|---|---:|---|---:|
+| 你好 | SIMPLE | — | SIMPLE | 0.47~0.76s |
+| 推荐临桂区评分高的店 | AGENT（规则判定） | — | SIMPLE | 0.76s |
+| 这家店营业时间是几点（shopId=2） | AGENT（规则判定，未调工具） | 3.8s | SIMPLE | 0.43~0.50s |
+| 帮我查一下店铺 id 2 的营业时间和评分 | AGENT | 1.7s | AGENT | 0.90s |
+| 最近最火的探店笔记有哪些 | AGENT | 2.4s | AGENT | 1.30~1.66s |
+| 临桂一日游怎么安排？中午吃什么？ | PLAN_EXECUTE | 4.9s | SIMPLE | 0.85s |
 
-| 输入 | 路由 | 耗时 | 轨迹 |
-|---|---|---:|---|
-| 你好 | SIMPLE | — | 本轮未重测 |
-| 推荐临桂区评分高的店 | AGENT | — | 本轮未重测 |
-| 这家店营业时间是几点（带 shopId） | AGENT | 3.8s | 上下文已够，未调工具 |
-| 帮我查一下店铺 id 2 的营业时间和评分 | AGENT | 1.7s | `shopDetail` → 1 条链接 |
-| 最近最火的探店笔记有哪些 | AGENT | 2.4s | `hotBlogs` → 5 条链接 |
-| 临桂一日游怎么安排？中午吃什么？ | PLAN_EXECUTE | 4.9s | 未改动，沿用旧测量 |
-| 帮我对比一下两家店 | PLAN_EXECUTE | 3.8s | 未改动，沿用旧测量 |
+> 任务里提到的 0.6s / 0.9s / 1.1s 在当前文档中没有对应的测量记录，因此没有采用；
+> 表里的旧值只使用本文确实写过的 3.8s / 1.7s / 2.4s / 4.9s。
+> 耗时是单次请求的墙上时间，受网络与模型排队影响，样本数见「多次样本」列。
 
 
----
 ### 3.8 舱壁隔离：AI 慢调用不能拖垮全站
 
 **问题**：一次 AI 对话 0.6~5 秒，Tomcat 只有 500 个工作线程。
@@ -574,9 +559,6 @@ com.xiangli.modules.ai
 ├── AiException         # 带 code 的异常（MISSING_KEY / NO_MODEL / HTTP_ERROR / BAD_RESPONSE）
 ├── AiHealthIndicator   # /actuator/health 里的 ai 组件（不调用模型，只报配置形态）
 ├── AiBulkhead          # 舱壁：限制同时调用模型的请求数，满则快速降级
-├── router/
-│   ├── AiRoute         # SIMPLE / AGENT / PLAN_EXECUTE
-│   └── AiIntentRouter  # 规则判定 + 前端 mode 覆盖
 ├── embedding/
 │   ├── EmbeddingProperties      # xiangli.ai.embedding.*
 │   ├── EmbeddingConfig          # 条件装配 embedding 模型 + SimpleVectorStore
@@ -590,15 +572,13 @@ com.xiangli.modules.ai
 │   ├── LruChatMemoryRepository # 有容量上限的存储（access-order LRU）
 │   └── AiMemoryConfig          # 把存储声明成 bean，换 Redis 只改这里
 ├── agent/
-│   ├── AgentLoopFlow   # 单 Agent 编排：拼消息 → 带工具调一次模型 → 取最终文本
+│   ├── AgentLoopFlow   # 单 Agent 执行体：拼消息 → 带工具调一次模型 → 取最终文本
 │   ├── TracedToolCallingManager # 框架 ToolCallingManager 装饰器：轨迹 + 次数上限
 │   ├── AgentTrace      # 请求级轨迹（steps / 工具计数 / 店铺收集器）
 │   ├── AiToolCallingConfig # 注册上面的 manager（覆盖框架默认实现）
-│   ├── PlanExecuteFlow # 先规划、再执行、最后汇总
 │   ├── AiToolBox       # 只读工具：searchShop / shopDetail / hotBlogs
-│   ├── PlanJson        # 解析规划输出（只有 Plan 流程在用）
 │   ├── PlainTextToolResultConverter # 工具结果透传，避免多一层引号
-│   └── FlowResult      # 回答 + 执行轨迹 + 触达的店铺
+│   └── FlowResult      # 回答 + 轨迹 + 触达店铺 + 工具调用次数
 └── dto/
     ├── BlogDraftRequest / BlogDraft
     ├── ShopAiSummary
@@ -609,9 +589,10 @@ com.xiangli.modules.ai.service
 └── impl/AiServiceImpl  # 薄门面：5 个方法全部委托
 
 com.xiangli.modules.ai.chat
-├── AiChatOrchestrator  # 对话编排（chat 29 行：prepare / assemble）
+├── AiChatOrchestrator  # 单路径编排（chat 29 行：prepare / assemble）
 ├── AiConversationSupport # 历史清洗 + 会话记忆读取
-└── AiReplyAssembler    # 链接与 sources 组装
+├── AiReplyAssembler    # 链接与 sources 组装
+└── AiRoute             # 事后标签：SIMPLE / AGENT
 
 com.xiangli.modules.ai.retrieval
 └── AiRetrievalService  # 关键词表、区域/品类抽取、语义补位

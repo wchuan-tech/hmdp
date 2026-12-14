@@ -91,13 +91,13 @@ public class AgentLoopFlow {
             // 上限/超时不是「没查到」：已经查到的结果要交给用户，不能整段丢掉
             log.warn("工具预算耗尽（{}），改用已查到的数据回答", e.getCode());
             trace.addNote("工具预算耗尽，用已查到的数据兜底");
-            return new FlowResult(trace.partialAnswer(reason), trace.steps(), trace.shops());
+            return new FlowResult(trace.partialAnswer(reason), trace.steps(), trace.shops(), trace.toolCalls());
         }
 
         String text = response == null || response.getResult() == null
                 ? null : response.getResult().getOutput().getText();
         trace.addFinalStep();
-        return new FlowResult(resolveReply(text, trace), trace.steps(), trace.shops());
+        return new FlowResult(resolveReply(text, trace), trace.steps(), trace.shops(), trace.toolCalls());
     }
 
     /** 把工具预算类错误翻译成给用户看的原因；不是预算问题返回 null（继续上抛） */

@@ -78,6 +78,11 @@ public class AgentTrace {
         return "已经查到一些信息，但" + reason + "，先给你目前的结果：\n" + observation;
     }
 
+    /** 已执行的工具调用次数（上层据此把 route 标成 AGENT / SIMPLE） */
+    public synchronized int toolCalls() {
+        return toolCalls;
+    }
+
     public synchronized boolean overLimit() {
         return toolCalls >= maxToolCalls;
     }

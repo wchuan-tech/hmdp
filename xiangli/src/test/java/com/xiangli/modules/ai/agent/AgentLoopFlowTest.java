@@ -60,6 +60,7 @@ class AgentLoopFlowTest {
         FlowResult result = flow.run(ask(), "");
 
         assertEquals("好店A", result.reply());
+        assertEquals(0, result.toolCalls(), "没有调工具时计数为 0");
         assertEquals(1, result.steps().size());
         assertEquals("模型给出最终回答", result.steps().get(0));
         assertTrue(result.shops().isEmpty());
@@ -79,6 +80,7 @@ class AgentLoopFlowTest {
         FlowResult result = flow.run(ask(), "");
 
         assertEquals("查到了两家火锅店", result.reply());
+        assertEquals(1, result.toolCalls(), "调过一次工具");
         assertEquals(2, result.steps().size());
         assertTrue(result.steps().get(0).contains("searchShop"));
         assertEquals(1, result.shops().size());
@@ -191,6 +193,22 @@ class AgentLoopFlowTest {
         assertTrue(result.reply().contains("店1"));
     }
 
+    @Test
+    @DisplayName("⑨ 一次对话里调了两次工具：toolCalls 精确为 2")
+    void counts_multiple_tool_calls() {
+        when(aiClient.chatWithTools(anyList(), anyList(), anyMap())).thenAnswer(invocation -> {
+            Map<String, Object> context = invocation.getArgument(2);
+            AgentTrace trace = (AgentTrace) context.get(AgentTrace.KEY);
+            trace.record("shopDetail", "{\"shopId\":1}", "店1：4.5 分");
+            trace.record("hotBlogs", "{}", "热门笔记 5 篇");
+            return text("两家店都看过了");
+        });
+
+        FlowResult result = flow.run(ask(), "");
+
+        assertEquals(2, result.toolCalls(), "两次工具调用都要计数");
+        assertEquals(3, result.steps().size(), "两次工具 + 最终回答");
+    }
     // ---------------------------------------------------------------- 辅助
 
     private List<ChatMessage> ask() {

@@ -257,39 +257,31 @@ flowchart TD
 
 ---
 
-## 6. AI 对话：路由、工具循环、降级
+## 6. AI 对话：单 Agent（不做路由）
 
 ```mermaid
 flowchart TD
-    A1["POST /ai/chat<br/>messages + shopId + mode + conversationId"] --> A2["AiController#chat"]
+    A1["POST /ai/chat<br/>messages + shopId + mode（已废弃）"] --> A2["AiController#chat"]
     A2 --> A3["AiServiceImpl#chat"]
     A3 --> A4["AiChatOrchestrator#chat"]
-
     A4 --> A5["AiConversationSupport#sanitize<br/>去空/截断 500/最多 10 条"]
-    A5 -->|空输入| A6["返回问候语"]
-    A5 --> A7["AiIntentRouter#decide<br/>SIMPLE / AGENT / PLAN_EXECUTE"]
-    A7 --> A8{"aiProperties#usable()"}
-    A8 -->|无 Key| A9["DEMO_REPLY<br/>fallback=true"]
-    A8 -->|有 Key| A10{"AiBulkhead#tryAcquire"}
-    A10 -->|拒绝| A11["BUSY_REPLY<br/>fallback=true"]
-    A10 -->|拿到| A12["prepare：取当前店 + 检索 + 语义补位<br/>AiRetrievalService + AiPromptFactory + AiReplyAssembler"]
+    A5 -->|空输入| A6["返回问候语<br/>route=SIMPLE"]
+    A5 --> A7{"aiProperties#usable()"}
+    A7 -->|无 Key| A9["DEMO_REPLY<br/>fallback=true route=SIMPLE"]
+    A7 -->|有 Key| A10{"AiBulkhead#tryAcquire"}
+    A10 -->|拒绝| A11["BUSY_REPLY<br/>fallback=true route=SIMPLE"]
+    A10 -->|拿到| A12["prepare：当前店 + 检索 + 语义补位<br/>提示词 + 预生成 links（不是分流）"]
 
-    A12 --> A13{"route"}
-    A13 -->|SIMPLE| A14["AiClient#chatMessages<br/>一次调用"]
-    A13 -->|AGENT| A15["AgentLoopFlow#run"]
-    A13 -->|PLAN_EXECUTE| A16["PlanExecuteFlow#run"]
-
+    A12 --> A15["AgentLoopFlow#run<br/>唯一的执行体"]
     A15 --> A17["AiClient#chatWithTools"]
     A17 --> A18["框架 tool calling 循环<br/>（ChatModel 内部递归）"]
     A18 --> A19["TracedToolCallingManager#executeToolCalls<br/>钩子 A 记轨迹 / 钩子 B 限次数"]
     A19 --> A20["AiToolRegistry#toolCallbacks<br/>本地 @Tool + MCP 适配"]
-    A20 --> A21[("工具查 MySQL/Redis<br/>经 AiToolBox 收集 shops")]
+    A20 --> A21[("工具查 MySQL/Redis<br/>AiToolBox 收集 shops")]
     A21 --> A18
     A19 -->|超限/超时| A22["AgentTrace#partialAnswer<br/>用已查数据兜底（T-01）"]
 
-    A14 --> A23["assemble：links / sources / steps"]
-    A15 --> A23
-    A16 --> A23
+    A18 --> A23["assemble：route = toolCalls > 0 ? AGENT : SIMPLE"]
     A22 --> A23
     A23 --> A24["AiChatMemory#addTurn<br/>仅成功回复才写"]
     A24 --> A25["ChatReply<br/>reply/fallback/links/sources/route/steps"]
@@ -299,20 +291,22 @@ flowchart TD
 |---|---|---|
 | A2 | `modules/ai/controller/AiController#chat` | `POST /ai/chat` |
 | A3 | `modules/ai/service/impl/AiServiceImpl#chat` | 薄门面，委托编排器 |
-| A4 | `modules/ai/chat/AiChatOrchestrator#chat` | 准备上下文 → 选路 → 执行 → 组装 |
+| A4 | `modules/ai/chat/AiChatOrchestrator#chat` | 单路径：prepare → Agent → assemble |
 | A5 | `modules/ai/chat/AiConversationSupport#sanitize` | |
-| A7 | `modules/ai/router/AiIntentRouter#decide` | 前端 `mode` 优先，其次关键词规则 |
-| A8/A10 | `modules/ai/AiProperties#usable`、`modules/ai/AiBulkhead#tryAcquire` | 舱壁满立即降级，不排队 |
-| A12 | `AiChatOrchestrator#prepare` | 检索 `AiRetrievalService`、提示词 `AiPromptFactory`、链接 `AiReplyAssembler` |
-| A14 | `modules/ai/AiClient#chatMessages` | 简单流程 |
-| A15 | `modules/ai/agent/AgentLoopFlow#run` | 只发起一次带工具的调用，循环交给框架 |
-| A17 | `modules/ai/AiClient#chatWithTools` | 打开 `internalToolExecutionEnabled` |
+| A6 | `AiChatOrchestrator#chat` | 空输入直接给问候，不调模型 |
+| A7/A10 | `modules/ai/AiProperties#usable`、`modules/ai/AiBulkhead#tryAcquire` | 降级路径都不进 Agent |
+| A12 | `AiChatOrchestrator#prepare` | 上下文预加载：`AiRetrievalService` + `AiPromptFactory` + `AiReplyAssembler` |
+| A15 | `modules/ai/agent/AgentLoopFlow#run` | 唯一的执行体；不再有 SIMPLE / PLAN 分支 |
+| A17 | `modules/ai/AiClient#chatWithTools` | `internalToolExecutionEnabled=true` |
 | A19 | `modules/ai/agent/TracedToolCallingManager#executeToolCalls` | 单例，状态全在 `ToolContext` |
 | A20 | `modules/ai/agent/AiToolRegistry#toolCallbacks` | 本地工具 + MCP（`McpToolProvider` 懒加载） |
 | A21 | `modules/ai/agent/AiToolBox` | 工具把 `Shop` 塞进 `trace.shops()` |
-| A22 | `modules/ai/agent/AgentTrace#partialAnswer` | 超限/超时不再丢已查数据 |
-| A23 | `AiChatOrchestrator#assemble` / `AiReplyAssembler` | 链接只来自真实记录 |
+| A22 | `modules/ai/agent/AgentTrace#partialAnswer` | 超限/超时保留已查数据 |
+| A23 | `AiChatOrchestrator#assemble` | `route` 是事后标签，不是事前决策 |
 | A24 | `AiChatOrchestrator#remember` | 降级回复不写记忆 |
+
+> `route` 只剩两个值：`SIMPLE`（没调工具）/ `AGENT`（调过工具）。
+> 前端 `AI_ROUTE_LABEL` 不用改；`mode=plan` 已废弃，只在 `steps` 里留一条弃用说明。
 
 **AI 的另外两条支线**：
 
@@ -321,8 +315,6 @@ flowchart TD
 | 笔记草稿 | `POST /ai/blog/draft` | `AiController#draftBlog` → `modules/ai/draft/AiDraftService#draftBlog` |
 | 店铺摘要 | `GET /ai/shop/{id}/summary` | `AiController#summarizeShop` → `modules/ai/summary/AiSummaryService#summarizeShop`，缓存 `ai:shop:summary:{id}` |
 | 向量重建 | `POST /ai/admin/reindex` | `AiController#reindex` → `modules/ai/embedding/ShopVectorIndexer#rebuild`，`XIANGLI_REINDEX_TOKEN` 可选鉴权 |
-
----
 
 ## 7. 高德同步与图片下载
 

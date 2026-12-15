@@ -150,12 +150,14 @@ xiangli:
       request-timeout-seconds: 5
       initialization-timeout-seconds: 5
     # 向量检索（语义补位）：默认关闭。DeepSeek 没有 /embeddings，必须单独配兼容服务
+    # 本地部署 bge-m3（Ollama，http://127.0.0.1:11434）：
+    #   先跑 tools/start-ollama.ps1，再用 tools/run-with-ai-key.ps1 启动（会自动打开并预热）
     embedding:
-      enabled: false
-      base-url: ${EMBEDDING_BASE_URL:https://api.openai.com}
+      enabled: ${XIANGLI_AI_EMBEDDING_ENABLED:false}
+      base-url: ${EMBEDDING_BASE_URL:http://127.0.0.1:11434}
       api-key: ${EMBEDDING_API_KEY:}
-      model: text-embedding-3-small
-      timeout-millis: 1500
+      model: ${EMBEDDING_MODEL:bge-m3}
+      timeout-millis: ${EMBEDDING_TIMEOUT_MILLIS:3000}
       store-path: ../data/vector/shops.json
       meta-path: ../data/vector/meta.json
       index-batch-limit: 200

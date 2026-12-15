@@ -44,7 +44,11 @@ public class EmbeddingConfig {
         // 会把重建索引的请求（和线程）拖死
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(java.time.Duration.ofSeconds(3));
-        factory.setReadTimeout(java.time.Duration.ofMillis(Math.max(1000, properties.getTimeoutMillis() * 3L)));
+        // 读超时给足：本地 Ollama 冷启动要把 bge-m3 加载进显存（实测十几秒），
+        // 读超时设成 3×timeout 会在第一次调用时被误判成失败；
+        // 查询层的 3 秒软超时由 ShopVectorIndexer 的 future 控制，这里只负责不提前掐断 HTTP。
+        factory.setReadTimeout(java.time.Duration.ofMillis(
+                Math.max(30_000L, properties.getTimeoutMillis() * 10L)));
         RestClient.Builder restClientBuilder = RestClient.builder().requestFactory(factory);
 
         OpenAiApi api = OpenAiApi.builder()

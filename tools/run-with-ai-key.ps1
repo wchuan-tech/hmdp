@@ -33,6 +33,32 @@ if (-not [string]::IsNullOrWhiteSpace($key)) {
     Write-Host "[run-with-ai-key] 已注入 $EnvName，长度 $($key.Length)，端口 $Port" -ForegroundColor Green
 }
 
+# 本地 embedding：Ollama 起来了、且 bge-m3 已拉取 → 自动打开向量检索并预热
+# （本机代理 TUN 的 fake-IP 会影响 Ollama 的重定向检查，拉模型用 tools/start-ollama.ps1）
+$embedBase = 'http://127.0.0.1:11434'
+$embedModel = 'bge-m3'
+try {
+    $tags = Invoke-RestMethod -Uri "$embedBase/api/tags" -TimeoutSec 3
+    $hasEmbed = $tags.models | Where-Object { $_.name -like "$embedModel*" } | Select-Object -First 1
+} catch {
+    $hasEmbed = $null
+}
+if ($hasEmbed) {
+    if (-not $env:XIANGLI_AI_EMBEDDING_ENABLED) { $env:XIANGLI_AI_EMBEDDING_ENABLED = 'true' }
+    if (-not $env:EMBEDDING_BASE_URL) { $env:EMBEDDING_BASE_URL = $embedBase }
+    if (-not $env:EMBEDDING_API_KEY) { $env:EMBEDDING_API_KEY = 'ollama' }
+    if (-not $env:EMBEDDING_MODEL) { $env:EMBEDDING_MODEL = $embedModel }
+    try {
+        $warmBody = '{"model":"' + $embedModel + '","input":"warmup","keep_alive":"30m"}'
+        $null = Invoke-RestMethod -Method Post -Uri "$embedBase/api/embed" -ContentType 'application/json' -Body $warmBody -TimeoutSec 120
+        Write-Host "[run-with-ai-key] 本地向量检索已启用：$embedModel @ $embedBase（已预热）" -ForegroundColor Green
+    } catch {
+        Write-Host "[run-with-ai-key] 本地向量检索已启用：$embedModel @ $embedBase（预热失败，首个查询可能超时跳过）" -ForegroundColor Yellow
+    }
+} else {
+    Write-Host "[run-with-ai-key] 未检测到 Ollama/bge-m3，向量检索保持关闭（可先跑 tools/start-ollama.ps1）" -ForegroundColor Yellow
+}
+
 $appDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'xiangli'
 Set-Location $appDir
 mvn spring-boot:run "-Dspring-boot.run.arguments=--server.port=$Port"

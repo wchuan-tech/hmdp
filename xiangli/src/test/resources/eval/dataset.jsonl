@@ -1,0 +1,12 @@
+{"id":"golden-01","query":"临桂区评分最高的KTV是哪家","expected_doc_ids":["shop-9","shop-12"],"reference_answer":"临桂区评分最高的 KTV 是酷歌KTV(桂林临桂万达广场店) 和红馆娱乐，评分均为 4.5。"}
+{"id":"golden-02","query":"秀峰区有哪些美甲店","expected_doc_ids":["shop-21","shop-22","shop-24"],"reference_answer":"秀峰区有她家日式美甲美睫皮肤管理工作室(万象城店)、甲颜悦色美甲美睫(象山万象城店)、莎纱彩妆造型美甲美睫店等美甲店。"}
+{"id":"golden-03","query":"阳朔西街的酒吧哪家氛围好","expected_doc_ids":["shop-43","shop-44","shop-45","shop-48"],"reference_answer":"阳朔的酒吧有大冰的小屋、喜鹊音乐酒馆(西街店)、阳朔天涯酒吧、回声等，评分在 4.5 到 4.7 之间。"}
+{"id":"golden-04","query":"临桂区有螺蛳粉店吗","expected_doc_ids":["shop-3"],"reference_answer":"有，临桂区有柒点螺蛳粉（评分 4.5，人均约 9 元）。"}
+{"id":"golden-05","query":"适合朋友开派对的地方","expected_doc_ids":["shop-49","shop-50","shop-51","shop-52","shop-53"],"reference_answer":"适合朋友开派对的有告白花园·别墅聚会派对轰趴馆、梦幻派对KTV轰趴馆、壹玖·麻将·轰趴·酒馆、青春有约轰趴馆、To Elsa(致 艾莎)轰趴馆等轰趴馆。"}
+{"id":"golden-06","query":"七星区有哪些酒吧","expected_doc_ids":["shop-47"],"reference_answer":"七星区有 Super Star明星体验馆CLUB（评分 4.7）。"}
+{"id":"golden-07","query":"阳朔的足疗店哪家好","expected_doc_ids":["shop-27","shop-29"],"reference_answer":"阳朔的足疗店有舒心足道、泰愈·泡浴SPA·影院足道(阳朔店)，评分均为 4.4。"}
+{"id":"golden-08","query":"临桂区亲子乐园推荐","expected_doc_ids":["shop-37","shop-42","shop-38","shop-40","shop-39"],"reference_answer":"临桂区有乐8小城(桂林店)、勤娴妈妈健康养生馆(奥林匹克店)、多奇妙乐园(桂林吾悦店)、虫虫幻想乐园、超次方儿童成长乐园(临桂万达店)等亲子游乐场所。"}
+{"id":"golden-09","query":"临桂区的健身房有哪些","expected_doc_ids":["shop-55","shop-56","shop-57","shop-58","shop-59","shop-60"],"reference_answer":"临桂区有 724GYM24小时自助健身(花生唐店)、极塑健身(国惠村店)、海草房普拉提天使店、轻氧健身馆、C位健身工作室、肌械熊24小时共享健身房(临桂万达店)等健身房。"}
+{"id":"golden-10","query":"象山区有哪些SPA","expected_doc_ids":["shop-32","shop-34"],"reference_answer":"象山区有合和大唐·足道·推拿·SPA(桂林火车站店)、桂小易·广西茶麸洗头文化体验馆(两江四湖店)等 SPA。"}
+{"id":"golden-11","query":"想找个安静适合聊天的小酒馆","expected_doc_ids":["shop-43","shop-44","shop-45","shop-48"],"reference_answer":"安静适合聊天的小酒馆可以考虑大冰的小屋、喜鹊音乐酒馆(西街店)、阳朔天涯酒吧、回声等。"}
+{"id":"golden-12","query":"周末想带孩子出去玩","expected_doc_ids":["shop-37","shop-38","shop-39","shop-40","shop-41","shop-42"],"reference_answer":"周末带孩子可以去乐8小城(桂林店)、多奇妙乐园(桂林吾悦店)、超次方儿童成长乐园(临桂万达店)、虫虫幻想乐园、智多星儿童乐园、勤娴妈妈健康养生馆等亲子场所。"}

@@ -1,0 +1,5 @@
+{"id":"smoke-01","query":"临桂区评分最高的KTV是哪家","expected_doc_ids":["shop-9","shop-12"],"reference_answer":"临桂区评分最高的 KTV 是酷歌KTV(桂林临桂万达广场店) 和红馆娱乐，评分均为 4.5。"}
+{"id":"smoke-02","query":"秀峰区有哪些美甲店","expected_doc_ids":["shop-21","shop-22","shop-24"],"reference_answer":"秀峰区有她家日式美甲美睫皮肤管理工作室(万象城店)、甲颜悦色美甲美睫(象山万象城店)、莎纱彩妆造型美甲美睫店等美甲店。"}
+{"id":"smoke-03","query":"阳朔西街的酒吧哪家氛围好","expected_doc_ids":["shop-43","shop-44","shop-45","shop-48"],"reference_answer":"阳朔的酒吧有大冰的小屋、喜鹊音乐酒馆(西街店)、阳朔天涯酒吧、回声等，评分在 4.5 到 4.7 之间。"}
+{"id":"smoke-04","query":"临桂区有螺蛳粉店吗","expected_doc_ids":["shop-3"],"reference_answer":"有，临桂区有柒点螺蛳粉（评分 4.5，人均约 9 元）。"}
+{"id":"smoke-05","query":"适合朋友开派对的地方","expected_doc_ids":["shop-49","shop-50","shop-51","shop-52","shop-53"],"reference_answer":"适合朋友开派对的有告白花园·别墅聚会派对轰趴馆、梦幻派对KTV轰趴馆、壹玖·麻将·轰趴·酒馆、青春有约轰趴馆、To Elsa(致 艾莎)轰趴馆等轰趴馆。"}

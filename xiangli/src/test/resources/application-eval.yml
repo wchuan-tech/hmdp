@@ -1,0 +1,53 @@
+# 离线评估专用配置（spring profile = eval）
+#
+# 数据：默认只跑 5 条冒烟集；全量数据集需要显式打开 allow-full-dataset。
+# 模型：候选模型、裁判模型各自独立；base-url / api-key / model 一律用环境变量覆盖，不硬编码。
+# 本地默认：Ollama + qwen2.5:3b（对话），bge-m3（向量检索，复用现有 embedding 配置）。
+xiangli:
+  ai:
+    embedding:
+      enabled: ${XIANGLI_AI_EMBEDDING_ENABLED:true}
+      base-url: ${EMBEDDING_BASE_URL:http://127.0.0.1:11434}
+      api-key: ${EMBEDDING_API_KEY:ollama}
+      model: ${EMBEDDING_MODEL:bge-m3}
+      timeout-millis: ${EMBEDDING_TIMEOUT_MILLIS:15000}
+
+eval:
+  dataset: ${EVAL_DATASET:classpath:eval/smoke-dataset.jsonl}
+  allow-full-dataset: ${EVAL_ALLOW_FULL_DATASET:false}
+  concurrency: ${EVAL_CONCURRENCY:3}
+  case-timeout-ms: ${EVAL_CASE_TIMEOUT_MS:30000}
+  output-dir: ${EVAL_OUTPUT_DIR:target/eval-reports}
+  auto-reindex: ${EVAL_AUTO_REINDEX:true}
+
+  judge:
+    base-url: ${EVAL_JUDGE_BASE_URL:http://127.0.0.1:11434}
+    api-key: ${EVAL_JUDGE_API_KEY:ollama}
+    model: ${EVAL_JUDGE_MODEL:qwen2.5:3b}
+    temperature: 0.0
+    response-format: ${EVAL_JUDGE_RESPONSE_FORMAT:json_schema}
+    timeout-ms: ${EVAL_JUDGE_TIMEOUT_MS:30000}
+    max-tokens: 512
+
+  candidates:
+    - name: ${EVAL_CANDIDATE_NAME:local-hybrid}
+      base-url: ${EVAL_CANDIDATE_BASE_URL:http://127.0.0.1:11434}
+      api-key: ${EVAL_CANDIDATE_API_KEY:ollama}
+      model: ${EVAL_CANDIDATE_MODEL:qwen2.5:3b}
+      temperature: 0.0
+      timeout-ms: ${EVAL_CANDIDATE_TIMEOUT_MS:30000}
+      max-tokens: 512
+      retrieval:
+        strategy: hybrid
+        top-k: 5
+
+    - name: ${EVAL_CANDIDATE2_NAME:local-semantic-k5}
+      base-url: ${EVAL_CANDIDATE2_BASE_URL:http://127.0.0.1:11434}
+      api-key: ${EVAL_CANDIDATE2_API_KEY:ollama}
+      model: ${EVAL_CANDIDATE2_MODEL:qwen2.5:3b}
+      temperature: 0.0
+      timeout-ms: ${EVAL_CANDIDATE2_TIMEOUT_MS:30000}
+      max-tokens: 512
+      retrieval:
+        strategy: semantic
+        top-k: 5

@@ -17,7 +17,6 @@ import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -150,7 +149,7 @@ public class ShopImageDownloader {
                 return false;
             }
             try (InputStream in = response.body()) {
-                Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
+                copyBounded(in, target, MAX_IMAGE_BYTES);
             }
             long size = Files.size(target);
             if (size < MIN_IMAGE_BYTES || size > MAX_IMAGE_BYTES) {
@@ -166,6 +165,22 @@ public class ShopImageDownloader {
                 // 清理失败不影响主流程
             }
             return false;
+        }
+    }
+
+    /** Stop while streaming so an oversized upstream response cannot fill the upload volume. */
+    private static void copyBounded(InputStream input, Path target, long maxBytes) throws java.io.IOException {
+        byte[] buffer = new byte[8192];
+        long copied = 0;
+        try (var output = Files.newOutputStream(target)) {
+            int read;
+            while ((read = input.read(buffer)) != -1) {
+                copied += read;
+                if (copied > maxBytes) {
+                    throw new java.io.IOException("Image response exceeds configured size limit");
+                }
+                output.write(buffer, 0, read);
+            }
         }
     }
 

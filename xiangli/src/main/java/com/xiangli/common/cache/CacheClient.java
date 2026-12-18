@@ -9,10 +9,13 @@ import cn.hutool.json.JSONUtil;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
+import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
@@ -33,6 +36,10 @@ import static com.xiangli.common.constant.RedisConstants.LOCK_SHOP_KEY;
 @Slf4j
 @Component
 public class CacheClient {
+
+    private static final DefaultRedisScript<Long> UNLOCK_IF_OWNER = new DefaultRedisScript<>(
+            "if redis.call('get', KEYS[1]) == ARGV[1] then "
+                    + "return redis.call('del', KEYS[1]) else return 0 end", Long.class);
 
     private final StringRedisTemplate stringRedisTemplate;
 
@@ -126,27 +133,41 @@ public class CacheClient {
 
         // 已过期：抢到锁的线程负责重建，没抢到的直接返回旧数据
         String lockKey = LOCK_SHOP_KEY + id;
-        if (tryLock(lockKey)) {
-            cacheRebuildExecutor.execute(() -> {
-                try {
-                    R fresh = dbFallback.apply(id);
-                    this.setWithLogicalExpire(key, fresh, time, unit);
-                } catch (Exception e) {
-                    log.error("缓存重建失败, key={}", key, e);
-                } finally {
-                    unlock(lockKey);
-                }
-            });
+        String ownerToken = tryLock(lockKey);
+        if (ownerToken != null) {
+            try {
+                cacheRebuildExecutor.execute(() -> {
+                    try {
+                        R fresh = dbFallback.apply(id);
+                        this.setWithLogicalExpire(key, fresh, time, unit);
+                    } catch (Exception e) {
+                        log.error("缓存重建失败, key={}", key, e);
+                    } finally {
+                        unlockSafely(lockKey, ownerToken);
+                    }
+                });
+            } catch (RuntimeException e) {
+                // 提交失败时不影响当前请求拿到旧缓存，同时归还仍属于本次请求的锁。
+                log.warn("缓存重建任务提交失败, key={}", key, e);
+                unlockSafely(lockKey, ownerToken);
+            }
         }
         return r;
     }
 
-    private boolean tryLock(String key) {
-        Boolean flag = stringRedisTemplate.opsForValue().setIfAbsent(key, "1", 10L, TimeUnit.SECONDS);
-        return BooleanUtil.isTrue(flag);
+    private String tryLock(String key) {
+        String ownerToken = UUID.randomUUID().toString();
+        Boolean acquired = stringRedisTemplate.opsForValue()
+                .setIfAbsent(key, ownerToken, 10L, TimeUnit.SECONDS);
+        return BooleanUtil.isTrue(acquired) ? ownerToken : null;
     }
 
-    private void unlock(String key) {
-        stringRedisTemplate.delete(key);
+    private void unlockSafely(String key, String ownerToken) {
+        try {
+            stringRedisTemplate.execute(UNLOCK_IF_OWNER, List.of(key), ownerToken);
+        } catch (RuntimeException e) {
+            // 锁可能已过期或 Redis 暂时不可用，不让释放失败覆盖缓存读取/回源结果。
+            log.warn("缓存重建锁释放失败, key={}", key, e);
+        }
     }
 }

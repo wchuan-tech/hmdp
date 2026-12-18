@@ -84,7 +84,35 @@ curl -s -H "authorization: $TOKEN" -F "file=@test.png" http://127.0.0.1:8082/upl
 
 ---
 
-## 3. 配置外置说明
+### 对话历史预算
+
+以下参数都在 `xiangli.ai.context` 下。调整时用 `floor((max-prompt-tokens - reserve-completion-tokens) × (100 - safety-margin-percent) / 100)` 核算可用空间。
+预留不可大于总预算。若必留消息已经超限，服务会告警并完整发送。
+
+| 配置项 | 默认值 | 调大或启用的代价 |
+|---|---:|---|
+| `max-prompt-tokens` | 8000 | 可带更多历史，输入费用、首字节延迟和无关信息增加 |
+| `reserve-completion-tokens` | 1024 | 给输出留更多空间，更早压缩历史。该值不直接限制模型生成长度 |
+| `safety-margin-percent` | 15 | 容忍更大估算误差，可用原文空间减少 |
+| `recent-turns` | 4 | 强制保留更多轮次，长回答可能使必留部分超预算 |
+| `max-message-chars` | 2000 | 历史单条更长，占用更多内存和 token，当前问题不受此上限截断 |
+| `summary-enabled` | true | 开启服务端记忆并提供会话 ID 后可用，压缩请求增加一次模型调用的费用与等待 |
+| `summary-timeout-millis` | 3000 | 允许慢摘要完成，增加请求延迟和舱壁占用时间 |
+| `max-summary-chars` | 800 | 更多细节，也占用更多系统消息空间，可能保留无关偏好 |
+| `max-history-messages` | 60 | 放大请求体、反序列化开销与滥用风险，仅用于入口校验 |
+
+`xiangli.ai.memory.enabled` 默认关闭。开启后 `max-messages` 默认 40，限定每个会话的原文来源，奇数向下取偶数（最少 2）。
+`max-conversations` 默认 1000。两者调大会增加常驻内存，后者还会延长冷会话保留时间。
+排查遗忘时先确认会话 ID 是否稳定，再检查 `steps` 和摘要超时日志。小预算示例见[上下文管理实测](ai-features.md)。
+
+## 3. 监控指标
+
+- Compose 启动时，Prometheus 在容器网络内抓取应用独立管理端口 `8083` 的 `/actuator/prometheus`。
+- 本机 Prometheus 页面默认位于 `http://127.0.0.1:9090`，可用 `PROMETHEUS_PORT` 改端口；不要将管理端口或 Prometheus UI 绑定到公网地址。
+- `xiangli.ai.model.duration` 和 `xiangli.ai.model.requests` 按 `operation`、`outcome` 记录模型调用耗时与结果；`xiangli.ai.inflight`、`xiangli.ai.rejected` 记录舱壁负载和拒绝次数。
+- 裸机 `prod` 部署默认将管理端口绑定到 `127.0.0.1:8083`。若需远程抓取，请通过内网监听地址、访问控制与防火墙显式配置 `MANAGEMENT_SERVER_ADDRESS`。
+
+## 4. 配置外置说明
 
 | 配置 | 位置 | 覆盖方式 |
 |---|---|---|
@@ -98,7 +126,7 @@ curl -s -H "authorization: $TOKEN" -F "file=@test.png" http://127.0.0.1:8082/upl
 > 原则：**代码与 yaml 里不允许出现生产路径或密钥明文**，只允许出现本地开发的默认值。
 ---
 
-## 4. 图片目录（部署时挂载）
+## 5. 图片目录（部署时挂载）
 
 店铺与笔记图片**不再进 git 仓库**（`.gitignore` 已排除 `nginx-1.18.0/html/xiangli/imgs/`）。
 目录内容 64.5 MB / 314 个文件（302 张图片，其余为目录占位文件），从 git 里移出是为了仓库瘦身，不是删除数据。
@@ -121,7 +149,7 @@ Copy-Item -Recurse -Force ..\temp\imgs-backup\* nginx-1.18.0\html\xiangli\imgs\
 ```
 
 > 目录为空时服务仍能启动，只是店铺/笔记图片显示为破图；上传接口写入的也是这个目录。
-### 4.1 git 体积说明（「图片历史」是什么）
+### 5.1 git 体积说明（「图片历史」是什么）
 
 图片曾经被提交进仓库，所以**旧提交里仍有它们**。`git rm --cached` 只让当前版本不再跟踪，
 不会动历史，否则老提交就损坏了。

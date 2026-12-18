@@ -7,7 +7,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.SearchRequest;
-import org.springframework.ai.vectorstore.SimpleVectorStore;
+import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
@@ -45,7 +45,7 @@ public class ShopVectorIndexer {
 
     private static final double SIMILARITY_THRESHOLD = 0.45;
 
-    private final ObjectProvider<SimpleVectorStore> vectorStoreProvider;
+    private final ObjectProvider<VectorStore> vectorStoreProvider;
     private final EmbeddingProperties properties;
     private final IShopService shopService;
     private final ShopIndexWriter writer;
@@ -78,7 +78,7 @@ public class ShopVectorIndexer {
      */
     public Map<String, Object> reindex(int limit) {
         Map<String, Object> summary = new LinkedHashMap<>();
-        SimpleVectorStore store = vectorStoreProvider.getIfAvailable();
+        VectorStore store = vectorStoreProvider.getIfAvailable();
         if (!properties.isEnabled() || store == null) {
             summary.put("enabled", false);
             summary.put("message", "向量检索未启用（xiangli.ai.embedding.enabled=false 或未配 api-key）");
@@ -126,7 +126,7 @@ public class ShopVectorIndexer {
         if (!enabled() || StrUtil.isBlank(query)) {
             return List.of();
         }
-        SimpleVectorStore store = vectorStoreProvider.getIfAvailable();
+        VectorStore store = vectorStoreProvider.getIfAvailable();
         Future<List<Shop>> future = lookupExecutor.submit(() -> {
             List<Document> documents = store.similaritySearch(SearchRequest.builder()
                     .query(query)

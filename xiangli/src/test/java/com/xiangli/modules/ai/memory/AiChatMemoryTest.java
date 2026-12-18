@@ -7,6 +7,9 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -65,14 +68,13 @@ class AiChatMemoryTest {
     @Test
     @DisplayName("清洗：超长内容截断，空白内容不入库")
     void sanitize_truncates_and_drops_blank() {
-        String longText = "长".repeat(600);
-        memory.addTurn("c1", longText, "   ");
-
-        List<ChatMessage> history = memory.history("c1");
-
-        assertEquals(1, history.size(), "空白回答不写入，只留一条 user");
-        assertEquals("user", history.get(0).role());
-        assertTrue(history.get(0).content().length() <= 503, "长文本应被截断到 500 字附近");
+        memory.addTurn("c1", "问题", "   ");
+        assertTrue(memory.history("c1").isEmpty());
+        memory.addTurn("c1", "问题", "长".repeat(5000));
+        var history = memory.history("c1");
+        assertEquals(2, history.size());
+        assertEquals(2000, history.getLast().content().length());
+        assertTrue(history.getLast().content().endsWith("…(已截断)"));
     }
 
     @Test
@@ -91,5 +93,38 @@ class AiChatMemoryTest {
         memory.clear(null);
 
         assertTrue(memory.history("  ").isEmpty());
+    }
+
+    @Test
+    @DisplayName("不同会话写入不使用全局锁串行化")
+    void independent_conversations_can_write_concurrently() throws Exception {
+        CountDownLatch readers = new CountDownLatch(2);
+        LruChatMemoryRepository coordinated = new LruChatMemoryRepository(100) {
+            @Override
+            public List<org.springframework.ai.chat.messages.Message> findByConversationId(String id) {
+                readers.countDown();
+                try {
+                    if (!readers.await(2, TimeUnit.SECONDS)) {
+                        throw new AssertionError("different conversations were serialized on a global lock");
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+                return super.findByConversationId(id);
+            }
+        };
+        AiChatMemory concurrentMemory = new AiChatMemory(coordinated, properties);
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var first = executor.submit(() -> concurrentMemory.addTurn("first", "q1", "a1"));
+            var second = executor.submit(() -> concurrentMemory.addTurn("second", "q2", "a2"));
+            first.get(3, TimeUnit.SECONDS);
+            second.get(3, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
+        assertEquals(2, concurrentMemory.history("first").size());
+        assertEquals(2, concurrentMemory.history("second").size());
     }
 }

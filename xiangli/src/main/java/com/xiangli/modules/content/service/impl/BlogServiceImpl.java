@@ -15,6 +15,7 @@ import com.xiangli.modules.user.service.UserProfileQuery;
 import com.xiangli.common.constant.SystemConstants;
 import com.xiangli.common.context.UserHolder;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.redis.connection.RedisConnection;
 import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ZSetOperations;
@@ -248,11 +249,44 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
                 blog.setName(author.getNickName());
                 blog.setIcon(author.getIcon());
             }
-            if (viewer != null) {
-                String key = BLOG_LIKED_KEY + blog.getId();
-                Double score = stringRedisTemplate.opsForZSet().score(key, viewer.getId().toString());
-                blog.setIsLike(score != null);
-            }
+        }
+        if (viewer == null || blogs.isEmpty()) {
+            return;
+        }
+
+        String member = viewer.getId().toString();
+        byte[] memberBytes = member.getBytes(StandardCharsets.UTF_8);
+        List<Object> scores;
+        try {
+            scores = stringRedisTemplate.executePipelined((RedisCallback<Object>) connection -> {
+                for (Blog blog : blogs) {
+                    byte[] key = (BLOG_LIKED_KEY + blog.getId()).getBytes(StandardCharsets.UTF_8);
+                    connection.zScore(key, memberBytes);
+                }
+                return null;
+            });
+        } catch (RuntimeException e) {
+            log.warn("批量查询笔记点赞状态失败，回退到逐条查询", e);
+            applyLikeStatesIndividually(blogs, member);
+            return;
+        }
+
+        if (scores == null || scores.size() != blogs.size()
+                || scores.stream().anyMatch(Throwable.class::isInstance)) {
+            log.warn("批量查询笔记点赞状态结果异常，回退到逐条查询");
+            applyLikeStatesIndividually(blogs, member);
+            return;
+        }
+        for (int i = 0; i < blogs.size(); i++) {
+            blogs.get(i).setIsLike(scores.get(i) != null);
+        }
+    }
+
+    private void applyLikeStatesIndividually(List<Blog> blogs, String member) {
+        for (Blog blog : blogs) {
+            String key = BLOG_LIKED_KEY + blog.getId();
+            Double score = stringRedisTemplate.opsForZSet().score(key, member);
+            blog.setIsLike(score != null);
         }
     }
 }

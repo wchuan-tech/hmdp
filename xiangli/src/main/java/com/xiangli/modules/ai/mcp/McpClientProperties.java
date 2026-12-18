@@ -36,6 +36,15 @@ public class McpClientProperties {
     /** 额外环境变量 */
     private Map<String, String> env = new HashMap<>();
 
+    /**
+     * 只暴露这些 MCP 工具（匹配 MCP 声明的原始工具名，重命名前）。
+     * 留空 = 不限制；exclude 优先级高于 include。
+     */
+    private List<String> includeTools = new ArrayList<>();
+
+    /** 不暴露这些 MCP 工具（匹配 MCP 声明的原始工具名，重命名前） */
+    private List<String> excludeTools = new ArrayList<>();
+
     /** 单次请求超时（秒），默认 5 秒，避免一次工具调用拖死整个对话 */
     private int requestTimeoutSeconds = 5;
 

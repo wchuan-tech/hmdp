@@ -1,0 +1,116 @@
+{
+  "timestamp": "2026-12-15T14:27:28.958979+00:00",
+  "baseUrl": "http://127.0.0.1:8082",
+  "method": "bounded sequential stages with concurrent workers",
+  "aiRequestLimit": 9,
+  "results": [
+    {
+      "stage": "health-c1",
+      "requests": 20,
+      "concurrency": 1,
+      "durationSeconds": 1.229,
+      "requestsPerSecond": 16.27,
+      "statusCounts": {
+        "200": 20
+      },
+      "latencyMs": {
+        "min": 13.67,
+        "mean": 58.73,
+        "p50": 25.46,
+        "p95": 37.63,
+        "p99": 37.63,
+        "max": 715.25
+      }
+    },
+    {
+      "stage": "health-c5",
+      "requests": 50,
+      "concurrency": 5,
+      "durationSeconds": 0.316,
+      "requestsPerSecond": 158.17,
+      "statusCounts": {
+        "200": 50
+      },
+      "latencyMs": {
+        "min": 13.45,
+        "mean": 29.99,
+        "p50": 26.94,
+        "p95": 60.06,
+        "p99": 67.1,
+        "max": 75.63
+      }
+    },
+    {
+      "stage": "health-c10",
+      "requests": 50,
+      "concurrency": 10,
+      "durationSeconds": 0.222,
+      "requestsPerSecond": 225.3,
+      "statusCounts": {
+        "200": 50
+      },
+      "latencyMs": {
+        "min": 17.74,
+        "mean": 40.61,
+        "p50": 41.15,
+        "p95": 58.9,
+        "p99": 71.13,
+        "max": 87.48
+      }
+    },
+    {
+      "stage": "ai-chat-c1",
+      "requests": 1,
+      "concurrency": 1,
+      "durationSeconds": 4.724,
+      "requestsPerSecond": 0.21,
+      "statusCounts": {
+        "200": 1
+      },
+      "latencyMs": {
+        "min": 4722.25,
+        "mean": 4722.25,
+        "p50": 4722.25,
+        "p95": 4722.25,
+        "p99": 4722.25,
+        "max": 4722.25
+      }
+    },
+    {
+      "stage": "ai-chat-c3",
+      "requests": 3,
+      "concurrency": 3,
+      "durationSeconds": 4.223,
+      "requestsPerSecond": 0.71,
+      "statusCounts": {
+        "200": 3
+      },
+      "latencyMs": {
+        "min": 3947.11,
+        "mean": 4104.05,
+        "p50": 4144.9,
+        "p95": 4144.9,
+        "p99": 4144.9,
+        "max": 4220.14
+      }
+    },
+    {
+      "stage": "ai-chat-c5",
+      "requests": 5,
+      "concurrency": 5,
+      "durationSeconds": 4.129,
+      "requestsPerSecond": 1.21,
+      "statusCounts": {
+        "200": 5
+      },
+      "latencyMs": {
+        "min": 3952.36,
+        "mean": 4054.65,
+        "p50": 4058.73,
+        "p95": 4119.08,
+        "p99": 4119.08,
+        "max": 4121.23
+      }
+    }
+  ]
+}

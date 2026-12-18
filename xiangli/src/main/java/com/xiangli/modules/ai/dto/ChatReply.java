@@ -17,10 +17,16 @@ public record ChatReply(String reply,
                         List<String> sources,
                         List<ChatLink> links,
                         String route,
-                        List<String> steps) {
+                        List<String> steps,
+                        AiResponseMetadata metadata) {
+
+    public ChatReply(String reply, boolean fallback, List<String> sources, List<ChatLink> links,
+                     String route, List<String> steps) {
+        this(reply, fallback, sources, links, route, steps, null);
+    }
 
     /** 兼容旧调用方：不关心路由时默认按「简单回答」处理 */
     public ChatReply(String reply, boolean fallback, List<String> sources, List<ChatLink> links) {
-        this(reply, fallback, sources, links, "SIMPLE", List.of());
+        this(reply, fallback, sources, links, "SIMPLE", List.of(), null);
     }
 }

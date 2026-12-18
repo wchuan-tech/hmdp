@@ -3,8 +3,10 @@ package com.xiangli.modules.ai.chat;
 import cn.hutool.core.util.StrUtil;
 import com.xiangli.modules.ai.AiBulkhead;
 import com.xiangli.modules.ai.AiProperties;
+import com.xiangli.modules.ai.agent.AgentDefinition;
 import com.xiangli.modules.ai.agent.AgentLoopFlow;
 import com.xiangli.modules.ai.agent.FlowResult;
+import com.xiangli.modules.ai.context.HistoryCompactor;
 import com.xiangli.modules.ai.dto.ChatLink;
 import com.xiangli.modules.ai.dto.ChatMessage;
 import com.xiangli.modules.ai.dto.ChatReply;
@@ -16,6 +18,7 @@ import com.xiangli.modules.shop.service.IShopService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import org.springframework.ai.content.Media;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -67,10 +70,16 @@ public class AiChatOrchestrator {
     private final AiRetrievalService retrieval;
     private final AiPromptFactory promptFactory;
     private final AiReplyAssembler assembler;
+    private final HistoryCompactor compactor;
 
     public ChatReply chat(List<ChatMessage> messages, Long shopId, String mode, String rawConversationId) {
+        return chat(messages, shopId, mode, rawConversationId, List.of());
+    }
+
+    public ChatReply chat(List<ChatMessage> messages, Long shopId, String mode, String rawConversationId,
+                          List<Media> media) {
         List<ChatMessage> safe = conversation.sanitize(messages);
-        if (safe.isEmpty()) {
+        if (safe.isEmpty() || !"user".equals(safe.getLast().role())) {
             return new ChatReply(GREETING, false, List.of(), List.of(), AiRoute.SIMPLE.name(), List.of());
         }
 
@@ -87,7 +96,7 @@ public class AiChatOrchestrator {
         }
 
         try {
-            return assemble(prepare(safe, shopId, latestUser, rawConversationId, steps));
+            return assemble(prepare(safe, shopId, latestUser, rawConversationId, steps), media);
         } catch (Exception e) {
             log.warn("AI 对话失败，降级为提示语：{}", e.getMessage());
             return new ChatReply(ERROR_REPLY, true, List.of(), List.of(), AiRoute.SIMPLE.name(), steps);
@@ -124,26 +133,35 @@ public class AiChatOrchestrator {
         Shop current = shopId == null ? null : shopService.getById(shopId);
         AiRetrievalService.Result result = retrieval.retrieve(history, latestUser, shopId);
         List<Shop> related = result.shops();
-        String context = promptFactory.buildChatSystem(current, related, result.searched(), result.fallbackNote());
+        String dataContext = promptFactory.buildChatSystem(current, related, result.searched(), result.fallbackNote());
         List<ChatLink> links = new ArrayList<>();
         if (current != null) {
             links.add(assembler.toLink(current));
         }
         assembler.mergeLinks(links, related);
 
-        return new Prepared(steps, history, related, context, links,
-                memoryEnabled, conversationId, latestUser);
+        String system = AgentDefinition.from(aiProperties).systemPrompt(dataContext);
+        var compacted = compactor.compact(memoryEnabled ? conversationId : null, system, history);
+        if (compacted.droppedTurns() > 0) {
+            steps.add((compacted.summarized() ? "摘要：已压缩 " : "历史：已截去 ")
+                    + compacted.droppedTurns() * 2 + " 条");
+        }
+        List<ChatMessage> prompt = compacted.messages();
+        return new Prepared(steps, prompt.subList(1, prompt.size()), related, prompt.getFirst().content(), dataContext,
+                links, memoryEnabled, conversationId, latestUser);
     }
 
     /** 唯一的执行体：带工具的 Agent；route 由实际工具调用次数反推 */
-    private ChatReply assemble(Prepared p) {
-        FlowResult flow = agentLoopFlow.run(p.history(), p.context());
+    private ChatReply assemble(Prepared p, List<Media> media) {
+        FlowResult flow = media == null || media.isEmpty()
+                ? agentLoopFlow.run(p.history(), p.context(), p.dataContext())
+                : agentLoopFlow.run(p.history(), p.context(), p.dataContext(), media);
 
         assembler.mergeLinks(p.links(), flow.shops());
         p.steps().addAll(flow.steps());
         List<String> sources = assembler.collectSources(p.related(), flow.shops());
         String route = flow.toolCalls() > 0 ? AiRoute.AGENT.name() : AiRoute.SIMPLE.name();
-        return remember(new ChatReply(flow.reply(), false, sources, p.links(), route, p.steps()),
+        return remember(new ChatReply(flow.reply(), false, sources, p.links(), route, p.steps(), flow.metadata()),
                 p.memoryEnabled(), p.conversationId(), p.latestUser());
     }
 
@@ -164,7 +182,7 @@ public class AiChatOrchestrator {
 
     /** 一次对话准备好的上下文 */
     private record Prepared(List<String> steps, List<ChatMessage> history, List<Shop> related,
-                            String context, List<ChatLink> links, boolean memoryEnabled,
+                            String context, String dataContext, List<ChatLink> links, boolean memoryEnabled,
                             String conversationId, String latestUser) {
     }
 }

@@ -167,6 +167,7 @@ docker compose down                # 停止（保留数据卷）
 - 前端：悬浮球小窗聊天、写笔记页「AI 帮我写」、店铺详情「AI 点评摘要」（均为点击触发）
 - **单 Agent**：所有对话统一走带工具的 Agent（框架 tool calling 驱动），由模型自行决定是否查库；不再做意图路由
 - 分流用规则判定（可解释、不额外花一次模型调用），前端可用 `mode` 强制指定；回复里带 `route` 与 `steps` 便于排查
+- **对话历史**按 token 预算裁剪，默认保留最近 4 轮原文，空间足够时继续向前保留。开启服务端记忆并传入会话 ID 后可压缩更早历史，当前问题始终保留。
 - **舱壁隔离**：同时调用模型上限 16，超出立刻降级（不排队），保证 AI 再忙也不占用业务接口的 Tomcat 线程
 - 指标：`/actuator/metrics/xiangli.ai.inflight`、`/actuator/metrics/xiangli.ai.rejected`
 - **MCP 外部工具**：可选接入外部 MCP server（stdio，默认关闭），与本地工具同权；重名自动加 `mcp_` 前缀，连不上只降级

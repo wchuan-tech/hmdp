@@ -1270,6 +1270,7 @@
   var aiBusy = false;
   /** 服务端会话 id：首次发消息时生成，点「新对话」后重置 */
   var aiConversationId = null;
+  var aiPendingImages = [];
 
   function initAiWidget() {
     if (document.getElementById('aiFab')) return;
@@ -1293,8 +1294,11 @@
         '<button class="ai-close" id="aiClose" type="button" title="收起">×</button>' +
       '</div>' +
       '<div class="ai-msgs" id="aiMsgs"></div>' +
+      '<div class="ai-image-preview" id="aiImagePreview" hidden></div>' +
       '<div class="ai-input">' +
-        '<input id="aiText" maxlength="300" placeholder="问问这家店值不值得去…">' +
+        '<button id="aiImagePick" type="button" title="附加图片">图片</button>' +
+        '<input id="aiImageFiles" type="file" accept="image/jpeg,image/png" multiple hidden>' +
+        '<input id="aiText" maxlength="2000" placeholder="问问这家店值不值得去…">' +
         '<button id="aiSend" type="button">发送</button>' +
       '</div>';
 
@@ -1317,6 +1321,20 @@
       ensureAiGreeting();
     };
     document.getElementById('aiSend').onclick = sendAiMessage;
+    document.getElementById('aiImagePick').onclick = function () {
+      if (!localStorage.getItem(TOKEN_KEY)) { openLogin(); return; }
+      document.getElementById('aiImageFiles').click();
+    };
+    document.getElementById('aiImageFiles').addEventListener('change', function (event) {
+      var files = Array.prototype.slice.call(event.target.files || []);
+      var allowed = files.filter(function (file) {
+        return /image\/(jpeg|png)/i.test(file.type) && file.size <= 5 * 1024 * 1024;
+      });
+      if (allowed.length !== files.length) toast('仅支持 5 MB 以内的 JPEG/PNG 图片');
+      aiPendingImages = aiPendingImages.concat(allowed).slice(0, 3);
+      event.target.value = '';
+      renderAiImagePreview();
+    });
     document.getElementById('aiText').addEventListener('keydown', function (e) {
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendAiMessage(); }
     });
@@ -1426,27 +1444,44 @@
     return 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
   }
 
+  function rememberAiMessage(role, content) {
+    aiHistory.push({ role, content });
+    if (aiHistory.length > 200) aiHistory.splice(0, aiHistory.length - 200);
+  }
+
   function sendAiMessage() {
     if (aiBusy) return;
     var input = document.getElementById('aiText');
     var text = (input.value || '').trim();
-    if (!text) return;
+    if (!text && aiPendingImages.length === 0) return;
+    if (aiPendingImages.length && !localStorage.getItem(TOKEN_KEY)) { openLogin(); return; }
+    if (!text) text = '请帮我看看这张图片。';
+    var images = aiPendingImages.splice(0, 3);
+    renderAiImagePreview();
     input.value = '';
     appendAiMsg('user', text);
-    aiHistory.push({ role: 'user', content: text });
+    rememberAiMessage('user', text);
     if (!aiConversationId) aiConversationId = newAiConversationId();
 
     aiBusy = true;
     var bubble = appendAiMsg('bot', '正在思考…');
     bubble.classList.add('typing');
 
-    api.post('/ai/chat', { messages: aiHistory.slice(-10), shopId: aiCurrentShopId(), conversationId: aiConversationId })
+    var uploaded = Promise.all(images.map(function (file) {
+      var form = new FormData();
+      form.append('file', file);
+      return api.postForm('/upload/blog', form);
+    }));
+    uploaded.then(function (imageUrls) {
+      return api.post('/ai/chat', { messages: aiHistory.slice(-40), shopId: aiCurrentShopId(),
+        conversationId: aiConversationId, imageUrls: imageUrls });
+    })
       .then(function (res) {
         res = res || {};
         var reply = res.reply || '（没有收到回复）';
         renderAiReply(bubble, reply, res.links || []);
         appendAiRoute(bubble, res.route, res.steps);
-        aiHistory.push({ role: 'assistant', content: reply });
+        rememberAiMessage('assistant', reply);
       })
       .catch(function (e) {
         bubble.classList.remove('typing');
@@ -1457,6 +1492,27 @@
         var box = document.getElementById('aiMsgs');
         box.scrollTop = box.scrollHeight;
       });
+  }
+
+  function renderAiImagePreview() {
+    var box = document.getElementById('aiImagePreview');
+    if (!box) return;
+    Array.prototype.forEach.call(box.querySelectorAll('img'), function (image) {
+      if (image.src.indexOf('blob:') === 0) URL.revokeObjectURL(image.src);
+    });
+    box.innerHTML = '';
+    box.hidden = aiPendingImages.length === 0;
+    aiPendingImages.forEach(function (file, index) {
+      var item = document.createElement('span');
+      item.className = 'ai-image-item';
+      var image = document.createElement('img');
+      image.src = URL.createObjectURL(file);
+      image.alt = '待发送图片';
+      var remove = document.createElement('button');
+      remove.type = 'button'; remove.textContent = '×'; remove.title = '移除图片';
+      remove.onclick = function () { URL.revokeObjectURL(image.src); aiPendingImages.splice(index, 1); renderAiImagePreview(); };
+      item.appendChild(image); item.appendChild(remove); box.appendChild(item);
+    });
   }
 
   /* ---------------- 路由 ---------------- */

@@ -49,12 +49,12 @@ public class AiController {
     /**
      * 助手对话。
      * <p>
-     * 前端每次带上完整历史（后端只取最近 10 条），并可选带上当前店铺 id。
+     * 入口只限制请求条数。历史按模型预算裁剪，当前店铺可选。
      */
     @PostMapping("/chat")
     public Result chat(@Valid @RequestBody(required = false) ChatRequest request) {
-        ChatRequest req = request == null ? new ChatRequest(List.of(), null, null, null) : request;
-        return Result.ok(aiService.chat(req.messages(), req.shopId(), req.mode(), req.conversationId()));
+        ChatRequest req = request == null ? new ChatRequest(List.of(), null, null, null, List.of()) : request;
+        return aiService.chat(req);
     }
 
     /**

@@ -81,7 +81,8 @@ modules/ai
 ├── prompt/AiPromptFactory        全部 prompt 文本与评分换算
 ├── draft/AiDraftService          笔记草稿生成与解析
 ├── summary/AiSummaryService      评价摘要、缓存
-├── json/JsonExtractor            JSON 截取/解析（合并了原来两份实现）
+├── dto/BlogDraftOutput           Spring AI Structured Output 草稿响应
+├── dto/ShopAiSummaryOutput       Spring AI Structured Output 摘要响应
 ├── agent/                        AgentLoopFlow / TracedToolCallingManager / AgentTrace
 ├── memory/                       会话记忆
 ├── embedding/                    向量索引

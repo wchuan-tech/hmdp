@@ -1,5 +1,6 @@
 package com.xiangli.modules.ai.agent;
 
+import com.xiangli.modules.ai.mcp.McpClientProperties;
 import com.xiangli.modules.ai.mcp.McpToolCallbackAdapter;
 import com.xiangli.modules.ai.mcp.McpToolProvider;
 import com.xiangli.modules.content.service.IBlogService;
@@ -25,13 +26,15 @@ class AiToolRegistryTest {
 
     private AiToolBox toolBox;
     private McpToolProvider mcpToolProvider;
+    private McpClientProperties mcpProperties;
     private AiToolRegistry registry;
 
     @BeforeEach
     void setUp() {
         toolBox = new AiToolBox(mock(IShopService.class), mock(IBlogService.class));
         mcpToolProvider = mock(McpToolProvider.class);
-        registry = new AiToolRegistry(toolBox, mcpToolProvider);
+        mcpProperties = new McpClientProperties();
+        registry = new AiToolRegistry(toolBox, mcpToolProvider, mcpProperties);
     }
 
     @Test
@@ -99,6 +102,49 @@ class AiToolRegistryTest {
         String result = adapter.call("{}");
 
         assertTrue(result.startsWith("工具 broken 执行失败"));
+    }
+
+    @Test
+    @DisplayName("MCP include 名单：只暴露名单内工具；留空保持全部")
+    void mcp_include_filters_tools() {
+        when(mcpToolProvider.toolCallbacks()).thenReturn(List.of(fake("shopPitch"), fake("hotBlogs")));
+        mcpProperties.setIncludeTools(List.of("shopPitch"));
+
+        List<String> names = names();
+
+        assertEquals(4, names.size(), "3 个本地工具 + 1 个名单内 MCP 工具");
+        assertTrue(names.contains("shopPitch"));
+        assertEquals(1, names.stream().filter("hotBlogs"::equals).count(), "只保留本地 hotBlogs");
+        assertTrue(names.stream().noneMatch(name -> name.startsWith("mcp_hotBlogs")), "MCP 同名工具应被名单过滤");
+    }
+
+    @Test
+    @DisplayName("MCP exclude 优先级高于 include")
+    void mcp_exclude_wins_over_include() {
+        when(mcpToolProvider.toolCallbacks()).thenReturn(List.of(fake("shopPitch"), fake("weather")));
+        mcpProperties.setIncludeTools(List.of("shopPitch", "weather"));
+        mcpProperties.setExcludeTools(List.of("weather"));
+
+        List<String> names = names();
+
+        assertEquals(4, names.size());
+        assertTrue(names.contains("shopPitch"));
+        assertTrue(names.stream().noneMatch("weather"::equals));
+    }
+
+    @Test
+    @DisplayName("工具默认元数据：本地只读、无需确认")
+    void local_tools_are_read_only_without_confirmation() {
+        when(mcpToolProvider.toolCallbacks()).thenReturn(List.of(fake("shopPitch")));
+
+        List<ToolCallback> callbacks = registry.toolCallbacks();
+        for (ToolCallback callback : callbacks) {
+            assertTrue(callback instanceof GovernedToolCallback);
+            ToolMetadata metadata = ((GovernedToolCallback) callback).metadata();
+            assertTrue(metadata.readOnly(), "默认都应按只读处理");
+            assertTrue(!metadata.requiresConfirmation(), "确认逻辑尚未实现，不能悄悄要求确认");
+            assertEquals(callback.getToolDefinition().name(), metadata.name());
+        }
     }
 
     private List<String> names() {

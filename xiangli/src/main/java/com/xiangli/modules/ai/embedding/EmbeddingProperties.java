@@ -28,6 +28,14 @@ public class EmbeddingProperties {
     /** embedding 模型名 */
     private String model = "text-embedding-3-small";
 
+    /** simple（本机文件）或 pgvector（共享 PostgreSQL 向量库）。 */
+    private String vectorStore = "simple";
+
+    private String vectorJdbcUrl = "jdbc:postgresql://127.0.0.1:15432/xiangli_vectors";
+    private String vectorJdbcUsername = "xiangli";
+    private String vectorJdbcPassword = "";
+    private int vectorDimensions = 1536;
+
     /** 向量维度，部分模型需要显式指定；为空则用服务端默认 */
     private Integer dimensions;
 

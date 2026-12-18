@@ -2,6 +2,9 @@ package com.xiangli.modules.ai.chat;
 
 import com.xiangli.modules.ai.AiBulkhead;
 import com.xiangli.modules.ai.AiProperties;
+import com.xiangli.modules.ai.AiClient;
+import com.xiangli.modules.ai.context.HistoryCompactor;
+import com.xiangli.modules.ai.context.TokenEstimator;
 import com.xiangli.modules.ai.agent.AgentLoopFlow;
 import com.xiangli.modules.ai.agent.FlowResult;
 import com.xiangli.modules.ai.dto.ChatMessage;
@@ -38,6 +41,8 @@ import static org.mockito.Mockito.when;
 class AiChatOrchestratorTest {
 
     private AiProperties properties;
+    private final AiClient client = mock(AiClient.class);
+    private HistoryCompactor compactor;
     private AgentLoopFlow agentLoopFlow;
     private AiBulkhead bulkhead;
     private AiChatMemory chatMemory;
@@ -69,8 +74,9 @@ class AiChatOrchestratorTest {
                 nullable(String.class))).thenReturn("system");
 
         chatMemory = mock(AiChatMemory.class);
+        compactor = new HistoryCompactor(properties, new TokenEstimator(), chatMemory, client);
         orchestrator = new AiChatOrchestrator(properties, mock(IShopService.class), agentLoopFlow,
-                bulkhead, chatMemory, conversation, retrieval, promptFactory, new AiReplyAssembler());
+                bulkhead, chatMemory, conversation, retrieval, promptFactory, new AiReplyAssembler(), compactor);
     }
 
     @Test
@@ -102,7 +108,7 @@ class AiChatOrchestratorTest {
     @Test
     @DisplayName("Agent 没调工具：route=SIMPLE，steps 只有模型自己的轨迹")
     void no_tool_call_is_simple() {
-        when(agentLoopFlow.run(anyList(), anyString()))
+        when(agentLoopFlow.run(anyList(), anyString(), anyString()))
                 .thenReturn(new FlowResult("直接回答", List.of("模型给出最终回答"), List.of(), 0));
 
         ChatReply reply = orchestrator.chat(messages(), null, null, null);
@@ -119,7 +125,7 @@ class AiChatOrchestratorTest {
         Shop shop = new Shop();
         shop.setId(1L);
         shop.setName("店A");
-        when(agentLoopFlow.run(anyList(), anyString()))
+        when(agentLoopFlow.run(anyList(), anyString(), anyString()))
                 .thenReturn(new FlowResult("查到店A", List.of("第 1 次工具调用：searchShop → 店A"), List.of(shop), 2));
 
         ChatReply reply = orchestrator.chat(messages(), null, null, null);
@@ -134,14 +140,65 @@ class AiChatOrchestratorTest {
     @Test
     @DisplayName("mode=plan：只留一条弃用提示，仍然走 Agent")
     void plan_mode_is_deprecated_but_does_not_break() {
-        when(agentLoopFlow.run(anyList(), anyString()))
+        when(agentLoopFlow.run(anyList(), anyString(), anyString()))
                 .thenReturn(new FlowResult("普通回答", List.of("模型给出最终回答"), List.of(), 0));
 
         ChatReply reply = orchestrator.chat(messages(), null, "plan", null);
 
         assertEquals(AiChatOrchestrator.DEPRECATED_PLAN_NOTE, reply.steps().get(0));
         assertEquals("SIMPLE", reply.route());
-        verify(agentLoopFlow).run(anyList(), anyString());
+        verify(agentLoopFlow).run(anyList(), anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("护栏步骤与 metadata 透传，ChatReply 的 7 个字段不变")
+    void guard_steps_and_metadata_are_forwarded() {
+        when(agentLoopFlow.run(anyList(), anyString(), anyString()))
+                .thenReturn(new FlowResult("降级摘要", List.of("模型给出最终回答",
+                                "护栏拦截：回答未通过事实校验，已降级为数据摘要"),
+                        List.of(), 1, new com.xiangli.modules.ai.dto.AiResponseMetadata(120, 20, 140, "STOP")));
+
+        ChatReply reply = orchestrator.chat(messages(), null, null, null);
+
+        assertEquals(7, ChatReply.class.getRecordComponents().length);
+        assertTrue(reply.steps().contains("护栏拦截：回答未通过事实校验，已降级为数据摘要"));
+        assertEquals(140, reply.metadata().totalTokens());
+        assertEquals("AGENT", reply.route());
+    }
+
+    @org.junit.jupiter.api.AfterEach
+    void stop() {
+        compactor.close();
+    }
+
+    @Test
+    void includesRetrievalAndKeepsLatestCompleteTurn() {
+        properties.getMemory().setEnabled(true);
+        var cfg = properties.getContext();
+        cfg.setMaxPromptTokens(800);
+        cfg.setReserveCompletionTokens(100);
+        cfg.setRecentTurns(1);
+        cfg.setMaxSummaryChars(60);
+        var latest = List.of(new ChatMessage("user", "最近"),
+                new ChatMessage("assistant", "上一答"), new ChatMessage("user", "你好"));
+        var history = new java.util.ArrayList<>(List.of(new ChatMessage("user", "早".repeat(600)),
+                new ChatMessage("assistant", "旧回答")));
+        history.addAll(latest);
+        when(conversation.mergeHistory("id", "你好")).thenReturn(history);
+        when(client.chat(anyString(), anyString())).thenReturn("偏好安静");
+        when(agentLoopFlow.run(anyList(), anyString(), anyString())).thenAnswer(call -> {
+            assertEquals(latest, call.getArgument(0));
+            String system = call.getArgument(1);
+            assertTrue(system.contains("system"));
+            assertTrue(system.contains("【历史摘要】偏好安静"));
+            var estimator = new TokenEstimator();
+            assertTrue(estimator.estimate(system) + 4 + estimator.estimate(latest) <= cfg.promptBudget());
+            return new FlowResult("答", List.of(), List.of(), 0);
+        });
+        var reply = orchestrator.chat(messages(), null, null, "id");
+        assertFalse(reply.fallback());
+        assertTrue(reply.steps().contains("摘要：已压缩 2 条"));
+        verify(bulkhead).release();
     }
 
     private static List<ChatMessage> messages() {

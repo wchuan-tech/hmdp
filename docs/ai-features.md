@@ -2,7 +2,7 @@
 
 > 最后核对：2026-12-13
 
-> 三个场景：**右下角助手小窗对话**、**写笔记时生成草稿**、**把店铺评价汇总成优点/槽点**。
+> 场景包括**右下角助手小窗对话**、**图片理解**、**写笔记时生成草稿**、**把店铺评价汇总成优点/槽点**。
 > 走 OpenAI 兼容的 `/chat/completions` 协议，默认接 DeepSeek，换 OpenAI / 通义 / 本地
 > vLLM 只改 `base-url` 和 `model`。
 >
@@ -41,8 +41,34 @@ Content-Type: application/json
 }}
 ```
 
-后端只取最近 10 条历史、每条截断 500 字，`role` 只接受 `user` / `assistant`
+请求默认最多 60 条（含当前问题），历史按 token 预算整轮裁剪，`role` 只接受 `user` / `assistant`
 （`system` 由服务端拼，前端传来的会被忽略）。`links` 是可点击跳转的实体，见 3.6。
+
+**图片理解**
+
+先用已登录用户的 `POST /upload/blog` 上传图片，再将上传返回的 `/blogs/u{用户ID}/{UUID}.jpg|png` 地址放入聊天请求的 `imageUrls`，每轮最多 3 张。服务端只读取当前登录用户目录下经过上传端重新编码的图片，单张最大 5 MB。生产环境需要配置 `XIANGLI_AI_VISION_MODEL` 为当前 OpenAI 兼容服务端支持图像输入的模型名；未配置时，图片请求会安全降级并提示尚未启用视觉模型。
+
+```json
+{"messages":[{"role":"user","content":"这张菜单上有什么菜？"}],"imageUrls":["/blogs/u42/11111111-1111-1111-1111-111111111111.jpg"]}
+```
+
+**评测回放**
+
+将脱敏用例按 JSONL 一行一条维护在 `docs/ai-evaluation-cases.jsonl`，使用 `expect.contains` 和 `expect.containsAny` 声明可复现的基础断言。应用配置好模型后，在仓库根目录执行：
+
+```powershell
+python tools/ai-eval-replay.py --base-url http://127.0.0.1:8082 --output ai-eval-report.json
+```
+
+工具会依次回放到 `/ai/chat`，记录回复、延迟、fallback 和通过率到 JSON 报告。退出码为 0 表示所有断言通过。该轻量回放用于回归比较，不替代人工质量、安全性与事实性审核；模型输出会随供应商和模型版本变化。
+
+**持久化会话记忆**
+
+本地默认使用有界 LRU，行为与现有配置兼容。Docker Compose 生产环境启用 Redis 后端和 30 天闲置 TTL，历史与摘要进度共享同一个会话记录，Redis AOF 配置确保重启恢复。只有登录用户会写入服务端记忆，会话键按用户 ID 命名空间隔离；匿名会话继续使用请求回放历史。裸机部署可设置 `XIANGLI_AI_MEMORY_ENABLED=true`、`XIANGLI_AI_MEMORY_STORE=redis`。`conversationId` 仍由调用方生成，服务端限制长度和字符集。
+
+**生产向量检索**
+
+默认继续使用本地 SimpleVectorStore，便于开发和无额外服务的测试。Docker Compose 提供独立的 pgvector PostgreSQL，不与业务 MySQL 混用；配置 `XIANGLI_AI_EMBEDDING_ENABLED=true`、`EMBEDDING_API_KEY` 和兼容 embedding 的 `EMBEDDING_BASE_URL` 后，应用使用共享 pgvector 表保存店铺向量，并把增量水位存入同一 PostgreSQL。默认模型 `bge-m3` 的向量维度为 1024，如更换模型必须同步配置 `XIANGLI_AI_VECTOR_DIMENSIONS`。重建仍通过受保护的 `POST /ai/admin/reindex` 触发，不会在应用启动时自动调用 embedding 服务。生产环境必须覆写 Compose 中仅用于本地开发的 `VECTOR_DB_PASSWORD`。
 
 **生成草稿**
 
@@ -305,7 +331,7 @@ links.add(new ChatLink("shop", shop.getId(), shop.getName(), "#/shop/" + shop.ge
 空消息  → GREETING
 无 Key  → DEMO_REPLY（fallback=true）
 舱壁满  → BUSY_REPLY（fallback=true）
-其余    → prepare()：检索 + 语义补位 + 提示词上下文 + 预生成 links
+其余    → prepare()：检索 + 语义补位 + 系统提示 + 历史压缩 + 预生成 links
         → AgentLoopFlow#run()：框架 tool calling，模型自己决定调不调工具
         → assemble()：links / sources / steps / route
 ```
@@ -406,7 +432,7 @@ try {
 |---|---|
 | **快速失败，不排队** | 排队会占着 Tomcat 线程，RT 越拖越长；立刻返回反而用户体验更好 |
 | **默认 16 个许可** | 16 × 5 秒 = 80 线程秒，只占 500 线程的 3% |
-| **只包 chat，不包草稿/摘要** | 摘要走缓存、草稿是低频操作，不构成风险 |
+| **对话与历史压缩共用许可** | 历史摘要在对话舱壁内执行，店铺点评摘要和草稿是独立接口 |
 
 **配置**：
 
@@ -447,17 +473,17 @@ xiangli:
 
 | 模式 | 历史从哪来 | 适用 |
 |---|---|---|
-| 前端回放（默认） | 前端每次把最近 10 条消息一起发上来，后端 `sanitize` 后使用 | 无状态、任意实例都能服务 |
+| 前端回放（默认） | 前端最多回放 40 条，后端按预算选取完整轮次，不调用摘要模型 | 无状态、任意实例都能服务 |
 | 服务端记忆 | 前端只传 `conversationId` + 最新一句话，历史由服务端持有 | 需要跨刷新/跨设备保持上下文 |
 
-**开关与配置**（默认关闭，关闭时行为与改造前完全一致）：
+**开关与配置**（默认关闭，关闭后仍按预算裁剪）：
 
 ```yaml
 xiangli:
   ai:
     memory:
       enabled: false        # 总开关
-      max-messages: 20      # 单个会话保留多少条（user + assistant）
+      max-messages: 40      # 摘要来源的原文上限，不等于送入模型的条数
       max-conversations: 1000  # 最多同时保留多少个会话，LRU 淘汰
 ```
 
@@ -474,16 +500,57 @@ xiangli:
    Spring AI 自带的 `InMemoryChatMemoryRepository` 是无界 Map，线上被刷 id 就是内存泄漏，所以没用它。
 
 **多实例会分裂**：记忆是进程内 Map，两台实例各记各的，同一个 conversationId 打到不同实例会「失忆」。
-这是当前实现的已知边界；要解决就把存储换成 Redis——
-
-```java
-// 只需新增一个实现并声明为 bean，AiChatMemory 与业务代码一行都不用改
-public class RedisChatMemoryRepository implements ChatMemoryRepository { ... }
-```
+切换到共享存储时，需同时保存原文、窗口偏移量、历史摘要和已覆盖条数。
 
 **前端**：首次发消息时生成 `crypto.randomUUID()`，点「新对话」重新生成。
 
 ---
+### 上下文管理：token 预算 + 摘要压缩
+
+Chat Completions 的每次请求独立。应用按[会话状态指南](https://platform.openai.com/docs/guides/conversation-state)
+自行回放历史，按[消息角色](https://platform.openai.com/docs/guides/text)区分服务端指令和对话内容。
+不使用 Conversations API 或 `previous_response_id`。固定 10 条消息大约能放 5 轮，
+但当前问题也会占一条，还可能留下没有问题的回答。长短问答占用不同，固定条数既浪费空间又不能控制费用。
+
+`HistoryCompactor` 过滤未知角色、空白和开头残缺的回答，同角色相邻消息用换行合并。
+`TokenEstimator` 对非 ASCII 码点按 1 个 token、ASCII 按每 4 个字符 1 个 token 向上取整，每条加 4。
+[OpenAI Cookbook](https://cookbook.openai.com/examples/how_to_count_tokens_with_tiktoken) 说明了模型与工具格式带来的估算偏差。
+这里估算的是首次发送的消息，不含工具定义、后续工具结果和独立摘要调用，不能据此推算精确账单。
+
+默认可用预算为 `floor((8000 - 1024) × 0.85) = 5929`。先计入唯一的 system 消息（Agent 规则、
+检索背景、可选的 `【历史摘要】`）和当前问题，再从后向前加入完整问答。三条硬规则如下。
+
+1. 默认保留最近 4 轮完整问答。必留内容超预算时记录告警并继续发送。每条历史原文限 2000 个码点，截断标记 `…(已截断)` 计入上限。
+2. 当前问题始终排在最后，保留全文。系统指令、检索背景和已有摘要不参与历史淘汰。
+3. 只有完整的 user 和 assistant 配对才能进入历史。剩余空间允许时，保留超过 4 轮的原文。
+
+开启 `memory.enabled`、提供会话 ID 且启用摘要时，超预算或即将移出原文窗口的旧轮次进入摘要。
+按 `(conversationId, upToMessageCount)` 复用结果。该计数包含窗口移出的消息，窗口滚动后只提交旧摘要和新增待压缩的问答。
+原文、偏移和摘要一起清空或按 LRU 淘汰。摘要模型每次请求最多调用一次，与主对话共用舱壁许可。
+超时（默认 3000 ms）、异常、空响应或执行器繁忙时，保留已有摘要，按整轮截断。估算失败时只保留必要上下文。
+`steps` 中的「摘要：已压缩 N 条」表示本次用摘要代替的消息条数，复用也会显示，生成日志仅在更新时记录。
+
+#### 改造前后同题实测
+
+2026-12-14，本机请求非流式 `POST /ai/chat`，使用真实 DeepSeek Key 和合成数据。
+每个版本先预热，再对每组串行请求 3 次，表中为收到 HTTP 响应头的耗时中位数。
+这包含完整答案生成时间，模型流式首 token 耗时未测（—）。每轮问答各 300 个汉字，末尾追加「只回复好」，
+未传会话 ID，按两版前端分别回放最后 10 和 40 条，测量纯裁剪路径。估算含 Agent 规则和默认背景。
+
+| 已完成轮数 | 旧版估算 token | 新版估算 token | 旧版完整轮数 | 新版完整轮数 | 旧版 HTTP 首字节 | 新版 HTTP 首字节 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 5 | 3191 | 3491 | 4 | 5 | 1078 ms | 767 ms |
+| 10 | 3191 | 5923 | 4 | 9 | 1169 ms | 794 ms |
+| 30 | 3191 | 5923 | 4 | 9 | 984 ms | 950 ms |
+
+旧版另带一条孤立回答，新版丢弃孤立回答。三组中位数均未劣化超过 30%。样本小，不能外推到工具调用或摘要生成的延迟。
+
+单独开启服务端记忆后，首轮告知店名「青杉小馆」，第 2 至 9 轮各发送 720 个字符的偏好备注。
+第 9 轮生成摘要（6 条，1394 ms），第 10 轮复用摘要并正确复述店名（922 ms）。另将预算设为 800、
+预留 64、安全余量 15%、保留 1 轮、摘要最多 60 字，可用 625 token。第三问保留上轮并压缩前 2 条，正确复述店名。按 60 字摘要上限估算，第三问最多 609 token。
+将摘要超时临时降到 1 ms 后，日志出现 TimeoutException，接口仍返回 200、`fallback=false` 和正常答复。
+以上临时参数仅用于测试。配置与代价见[运维清单](ops-checklist.md)。
+
 ### 3.10 MCP 外部工具接入
 
 **目标**：通过 MCP 协议把外部 server 暴露的工具接进 Agent，和本地三个工具同权。
@@ -568,10 +635,11 @@ com.xiangli.modules.ai
 │   ├── McpClientProperties     # xiangli.ai.mcp.* 配置
 │   ├── McpToolProvider         # 懒连接 + 失败降级 + 冷却
 │   └── McpToolCallbackAdapter  # 改名 + 异常转文本
+├── context/                    # TokenEstimator 与 HistoryCompactor
 ├── memory/
 │   ├── AiChatMemory            # 会话记忆门面：只存一问一答、清洗、窗口截断
 │   ├── LruChatMemoryRepository # 有容量上限的存储（access-order LRU）
-│   └── AiMemoryConfig          # 把存储声明成 bean，换 Redis 只改这里
+│   └── AiMemoryConfig          # 装配原文和摘要共用的 LRU 存储
 ├── agent/
 │   ├── AgentLoopFlow   # 单 Agent 执行体：拼消息 → 带工具调一次模型 → 取最终文本
 │   ├── TracedToolCallingManager # 框架 ToolCallingManager 装饰器：轨迹 + 次数上限
@@ -604,10 +672,10 @@ com.xiangli.modules.ai.retrieval
 com.xiangli.modules.ai.prompt
 └── AiPromptFactory     # prompt 文本、score10、draft/summary 提示词
 
-com.xiangli.modules.ai.draft / summary / json
+com.xiangli.modules.ai.draft / summary
 ├── AiDraftService      # 草稿生成与解析
 ├── AiSummaryService    # 评价摘要与缓存
-└── JsonExtractor       # 统一的 JSON 截取/解析
+└── BlogDraftOutput / ShopAiSummaryOutput # Spring AI Structured Output 响应类型
 
 com.xiangli.modules.ai.controller.AiController
 ```
@@ -677,7 +745,7 @@ spring:
 实现要点：
 
 - **纯 DOM 追加**，不依赖框架：`initAiWidget()` 在启动时创建悬浮球和面板，路由切换不会重建；
-- **对话历史在内存里**（`aiHistory`），只传最近 10 条给后端；
+- **对话历史在内存里**（`aiHistory`），最多保留 200 条，回放最近 40 条（含当前问题）；
 - **自动带上下文**：`aiCurrentShopId()` 从 `location.hash` 解析 `#/shop/{id}`，在店铺页提问时后端会把店铺名/人均/营业时间拼进 system prompt；
 - **状态徽标**：`GET /ai/status` 只告诉你「在线 / 演示」，拿不到任何凭据；
 - **失败不白屏**：请求异常时气泡里显示错误文本，按钮恢复可用。
@@ -694,7 +762,7 @@ spring:
 | 流式输出 | 未做 | 现在等完整响应；体验上流式更好，但要改 SSE |
 | 提示词注入 | 部分防护 | 用户关键词直接拼进 prompt，生产应做长度/字符过滤 |
 | 结果审核 | 未做 | 生成内容直接填进表单，用户可改；如果要自动发布必须过内容审核 |
-| 多轮对话 | ✅ 已支持 | 小窗对话带最近 10 条历史，上下文由后端拼 system |
+| 多轮对话 | ✅ 已支持 | 后端按 token 预算保留完整轮次，开启服务端记忆后可压缩早期历史 |
 
 ---
 
@@ -738,5 +806,5 @@ curl "http://127.0.0.1:8082/ai/shop/1/summary"
 > 还有一个细节：前端是点击才调用，不是进页面就调，不然每次浏览都是一次模型费用。
 >
 > 助手小窗是最能体现设计取舍的地方：它是一个覆盖在页面上的独立组件，路由切换不重建；
-> 对话历史在内存里，只带最近 10 条；在店铺页提问会自动把店铺上下文拼进 system prompt，
+> 对话历史按 token 预算裁剪，默认保护最近 4 轮；在店铺页提问会自动把店铺上下文拼进 system prompt，
 > 所以用户不用重复说‘我在看哪家店’。”

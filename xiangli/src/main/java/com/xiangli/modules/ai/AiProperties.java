@@ -31,6 +31,9 @@ public class AiProperties {
     /** 模型名，例如 deepseek-chat、gpt-4o-mini */
     private String model = "deepseek-chat";
 
+    /** 可选视觉模型名，必须是当前 OpenAI 兼容服务端实际支持图像输入的模型。 */
+    private String visionModel = "";
+
     /** 建连超时 */
     private int connectTimeoutMillis = 5000;
 
@@ -61,6 +64,30 @@ public class AiProperties {
     /** 服务端会话记忆（关闭时行为与「前端回放历史」完全一致） */
     private Memory memory = new Memory();
 
+    private Context context = new Context();
+
+    /** 输出护栏：只读已有 observation 的事实校验，不替代确定性守卫 */
+    private com.xiangli.modules.ai.agent.guard.GuardConfig guard =
+            new com.xiangli.modules.ai.agent.guard.GuardConfig();
+
+    @Data
+    public static class Context {
+        private int maxPromptTokens = 8000;
+        private int reserveCompletionTokens = 1024;
+        private int safetyMarginPercent = 15;
+        private int recentTurns = 4;
+        private int maxMessageChars = 2000;
+        private boolean summaryEnabled = true;
+        private int summaryTimeoutMillis = 3000;
+        private int maxSummaryChars = 800;
+        private int maxHistoryMessages = 60;
+
+        public int promptBudget() {
+            long available = Math.max(0L, (long) maxPromptTokens - Math.max(0, reserveCompletionTokens));
+            return (int) (available * (100 - Math.clamp(safetyMarginPercent, 0, 100)) / 100);
+        }
+    }
+
     /** AI 会话记忆配置，对应 {@code xiangli.ai.memory.*} */
     @Data
     public static class Memory {
@@ -68,11 +95,17 @@ public class AiProperties {
         /** 总开关；默认关闭，只有显式开启才启用服务端会话 */
         private boolean enabled = false;
 
-        /** 每个会话最多保留多少条消息（user + assistant 合计） */
-        private int maxMessages = 20;
+        /** 摘要来源的原文条数上限（user + assistant 合计），不等于送给模型的条数 */
+        private int maxMessages = 40;
 
         /** 最多同时保留多少个会话，超出按 LRU 淘汰，防止内存无限增长 */
         private int maxConversations = 1000;
+
+        /** lru（单实例）或 redis（跨实例、重启可恢复）。 */
+        private String store = "lru";
+
+        /** Redis 会话闲置过期时间，避免永久保留会话数据。 */
+        private int ttlDays = 30;
     }
 
     /** AI 舱壁配置，对应 {@code xiangli.ai.bulkhead.*} */

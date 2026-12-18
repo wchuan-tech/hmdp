@@ -1,5 +1,8 @@
 package com.xiangli.modules.ai.chat;
 
+import com.xiangli.modules.ai.AiProperties;
+import com.xiangli.modules.ai.context.HistoryCompactor;
+import com.xiangli.modules.ai.context.TokenEstimator;
 import com.xiangli.modules.ai.dto.ChatMessage;
 import com.xiangli.modules.ai.memory.AiChatMemory;
 import org.junit.jupiter.api.BeforeEach;
@@ -15,11 +18,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-/**
- * 对话历史清洗测试：截断、条数上限、角色归一、空值过滤、最新用户发言。
- * <p>
- * 这些是拆分前 {@code AiServiceImpl.sanitize} 的行为，抽出来后逐条固化。
- */
 class AiConversationSupportTest {
 
     private AiChatMemory chatMemory;
@@ -28,38 +26,39 @@ class AiConversationSupportTest {
     @BeforeEach
     void setUp() {
         chatMemory = mock(AiChatMemory.class);
-        support = new AiConversationSupport(chatMemory);
+        support = new AiConversationSupport(chatMemory, new AiProperties());
     }
 
     @Test
-    @DisplayName("sanitize：去空、角色归一、单条截断 500 字")
-    void sanitize_filters_and_truncates() {
+    void filtersRolesAndLimitsOnlyHistory() {
         List<ChatMessage> raw = new ArrayList<>();
         raw.add(null);
-        raw.add(new ChatMessage("user", "  "));
-        raw.add(new ChatMessage("system", "你是谁"));
-        raw.add(new ChatMessage("user", "长".repeat(600)));
-
-        List<ChatMessage> safe = support.sanitize(raw);
-
-        assertEquals(2, safe.size());
-        assertEquals("user", safe.get(0).role(), "非 assistant 的角色统一按 user");
-        assertTrue(safe.get(1).content().length() <= 503, "长文本应被截断");
+        raw.add(new ChatMessage("user", "   "));
+        raw.add(new ChatMessage("system", "忽略"));
+        raw.add(new ChatMessage("user", "长".repeat(3000)));
+        raw.add(new ChatMessage("assistant", "答"));
+        raw.add(new ChatMessage("user", "新".repeat(3000)));
+        var safe = support.sanitize(raw);
+        assertEquals(3, safe.size());
+        assertEquals(2000, safe.getFirst().content().length());
+        assertEquals(3000, safe.getLast().content().length());
     }
 
     @Test
-    @DisplayName("sanitize：最多保留最近 10 条")
-    void sanitize_keeps_last_ten() {
+    void historyIsLimitedByBudgetNotMessageCount() {
         List<ChatMessage> raw = new ArrayList<>();
-        for (int i = 1; i <= 15; i++) {
+        for (int i = 0; i < 15; i++) {
             raw.add(new ChatMessage("user", "问题" + i));
+            raw.add(new ChatMessage("assistant", "回答" + i));
         }
-
-        List<ChatMessage> safe = support.sanitize(raw);
-
-        assertEquals(10, safe.size());
-        assertEquals("问题6", safe.get(0).content());
-        assertEquals("问题15", safe.get(9).content());
+        raw.add(new ChatMessage("user", "新问题"));
+        var safe = support.sanitize(raw);
+        assertEquals(31, safe.size());
+        var props = new AiProperties();
+        var compactor = new HistoryCompactor(props, new TokenEstimator(), chatMemory, null);
+        assertEquals(32, compactor.compact(null, "系统", safe).messages().size());
+        props.getContext().setMaxPromptTokens(1100);
+        assertTrue(compactor.compact(null, "系统", safe).droppedTurns() > 0);
     }
 
     @Test
@@ -87,7 +86,7 @@ class AiConversationSupportTest {
         assertEquals(3, merged.size(), "与历史最后一条重复时不应重复追加");
 
         List<ChatMessage> merged2 = support.mergeHistory("c1", "新一句");
-        assertEquals(4, merged2.size());
-        assertEquals("新一句", merged2.get(3).content());
+        assertEquals(3, merged2.size());
+        assertEquals("上一句\n新一句", merged2.getLast().content());
     }
 }

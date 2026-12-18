@@ -38,6 +38,7 @@ public class UploadController {
 
     @PostMapping("blog")
     public Result uploadImage(@RequestParam("file") MultipartFile image) {
+        if (UserHolder.getUser() == null) return Result.fail("请先登录后上传图片");
         if (image.isEmpty() || image.getSize() > MAX_BYTES) {
             return Result.fail("图片不能为空或超过 5 MB");
         }
@@ -109,6 +110,7 @@ public class UploadController {
 
     @PostMapping("/blog/delete")
     public Result deleteBlogImg(@RequestParam("name") String filename) {
+        if (UserHolder.getUser() == null) return Result.fail("请先登录后删除图片");
         String owner = ownerDirectory();
         String prefix = "/blogs/" + owner + "/";
         if (!filename.startsWith(prefix)) return Result.fail("图片不存在");

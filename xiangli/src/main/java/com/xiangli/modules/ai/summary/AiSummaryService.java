@@ -1,12 +1,11 @@
 package com.xiangli.modules.ai.summary;
 
 import cn.hutool.core.util.StrUtil;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xiangli.modules.ai.AiClient;
 import com.xiangli.modules.ai.AiProperties;
 import com.xiangli.modules.ai.dto.ShopAiSummary;
-import com.xiangli.modules.ai.json.JsonExtractor;
+import com.xiangli.modules.ai.dto.ShopAiSummaryOutput;
 import com.xiangli.modules.ai.prompt.AiPromptFactory;
 import com.xiangli.modules.content.entity.BlogComments;
 import com.xiangli.modules.content.service.IBlogCommentsService;
@@ -42,7 +41,6 @@ public class AiSummaryService {
     private final StringRedisTemplate stringRedisTemplate;
     private final ObjectMapper objectMapper;
     private final AiPromptFactory promptFactory;
-    private final JsonExtractor jsonExtractor;
 
     public ShopAiSummary summarizeShop(Long shopId, boolean refresh) {
         Shop shop = shopId == null ? null : shopService.getById(shopId);
@@ -81,9 +79,11 @@ public class AiSummaryService {
     /** 调模型并解析；格式异常或调用失败都退回统计模板 */
     private ShopAiSummary callModel(Shop shop, List<BlogComments> comments) {
         try {
-            String answer = aiClient.chat(promptFactory.summarySystem(),
-                    promptFactory.buildSummaryPrompt(shop, comments, aiProperties.getCommentMaxChars()));
-            ShopAiSummary parsed = parseSummary(answer, comments.size());
+            ShopAiSummaryOutput output = aiClient.chatStructured(
+                    promptFactory.summarySystem(),
+                    promptFactory.buildSummaryPrompt(shop, comments, aiProperties.getCommentMaxChars()),
+                    ShopAiSummaryOutput.class);
+            ShopAiSummary parsed = parseSummary(output, comments.size());
             if (parsed != null) {
                 writeCache(shop.getId(), parsed);
                 return parsed;
@@ -95,17 +95,17 @@ public class AiSummaryService {
         }
     }
 
-    ShopAiSummary parseSummary(String answer, int commentCount) {
-        JsonNode root = jsonExtractor.tryParse(answer);
-        if (root == null) {
+    ShopAiSummary parseSummary(ShopAiSummaryOutput output, int commentCount) {
+        if (output == null || StrUtil.isBlank(output.summary())) {
             return null;
         }
-        String summary = root.path("summary").asText("").trim();
-        if (summary.isEmpty()) {
-            return null;
-        }
-        return new ShopAiSummary(summary, jsonExtractor.readStringArray(root.path("pros")),
-                jsonExtractor.readStringArray(root.path("cons")), false, false, commentCount);
+        return new ShopAiSummary(output.summary().trim(), safeList(output.pros()), safeList(output.cons()),
+                false, false, commentCount);
+    }
+
+    private static List<String> safeList(List<String> values) {
+        return values == null ? List.of() : values.stream().filter(StrUtil::isNotBlank)
+                .map(String::trim).limit(3).toList();
     }
 
     /** 兜底摘要：不编造观点，只给出统计与点赞最高的原文片段 */

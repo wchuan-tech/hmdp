@@ -8,10 +8,13 @@ import com.xiangli.modules.shop.entity.Shop;
 import com.xiangli.modules.shop.entity.ShopType;
 import com.xiangli.modules.shop.service.IShopService;
 import com.xiangli.modules.shop.service.IShopTypeService;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.SimpleVectorStore;
+import org.springframework.ai.vectorstore.VectorStore;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 import java.io.File;
@@ -27,7 +30,6 @@ import java.util.Set;
 /** 执行一批增量写入并保存索引和进度。并发控制和等待超时由调用方负责。 */
 @Slf4j
 @Component
-@RequiredArgsConstructor
 class ShopIndexWriter {
 
     private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
@@ -37,8 +39,19 @@ class ShopIndexWriter {
     private final IShopService shopService;
     private final IShopTypeService shopTypeService;
     private final ObjectMapper objectMapper;
+    private final ObjectProvider<JdbcTemplate> vectorJdbcTemplate;
 
-    Map<String, Object> writeBatch(int limit, SimpleVectorStore store) {
+    ShopIndexWriter(EmbeddingProperties properties, IShopService shopService,
+                    IShopTypeService shopTypeService, ObjectMapper objectMapper,
+                    @Qualifier("aiVectorJdbcTemplate") ObjectProvider<JdbcTemplate> vectorJdbcTemplate) {
+        this.properties = properties;
+        this.shopService = shopService;
+        this.shopTypeService = shopTypeService;
+        this.objectMapper = objectMapper;
+        this.vectorJdbcTemplate = vectorJdbcTemplate;
+    }
+
+    Map<String, Object> writeBatch(int limit, VectorStore store) {
         int batchLimit = limit > 0 ? Math.min(limit, properties.getIndexBatchLimit()) : properties.getIndexBatchLimit();
         Meta meta = loadMeta();
 
@@ -106,7 +119,7 @@ class ShopIndexWriter {
     }
 
     /** 索引里有、库里已经没了的店，从向量库删掉 */
-    private List<Long> removeMissing(SimpleVectorStore store, Meta meta) {
+    private List<Long> removeMissing(VectorStore store, Meta meta) {
         if (meta.shopIds.isEmpty()) {
             return List.of();
         }
@@ -127,6 +140,26 @@ class ShopIndexWriter {
     }
 
     private Meta loadMeta() {
+        if ("pgvector".equalsIgnoreCase(properties.getVectorStore())) {
+            JdbcTemplate jdbc = vectorJdbcTemplate.getIfAvailable();
+            if (jdbc == null) return new Meta();
+            try {
+                Map<String, Object> row = jdbc.queryForMap(
+                        "SELECT last_update_time, shop_ids FROM xiangli_ai_vector_state WHERE state_id=1");
+                Meta meta = new Meta();
+                meta.lastUpdateTime = (String) row.get("last_update_time");
+                String ids = (String) row.get("shop_ids");
+                if (StrUtil.isNotBlank(ids)) {
+                    var type = objectMapper.getTypeFactory().constructCollectionType(Set.class, Long.class);
+                    meta.shopIds = new LinkedHashSet<>(objectMapper.readValue(ids, type));
+                }
+                return meta;
+            } catch (org.springframework.dao.EmptyResultDataAccessException ignored) {
+                return new Meta();
+            } catch (Exception e) {
+                throw new IllegalStateException("读取共享向量索引进度失败", e);
+            }
+        }
         File file = new File(properties.getMetaPath());
         if (!file.isFile()) {
             return new Meta();
@@ -140,6 +173,20 @@ class ShopIndexWriter {
     }
 
     private void saveMeta(Meta meta) {
+        if ("pgvector".equalsIgnoreCase(properties.getVectorStore())) {
+            JdbcTemplate jdbc = vectorJdbcTemplate.getIfAvailable();
+            if (jdbc == null) throw new IllegalStateException("共享向量库状态连接未配置");
+            try {
+                String ids = objectMapper.writeValueAsString(meta.shopIds);
+                jdbc.update("INSERT INTO xiangli_ai_vector_state(state_id,last_update_time,shop_ids) VALUES(1,?,?) "
+                                + "ON CONFLICT(state_id) DO UPDATE SET last_update_time=EXCLUDED.last_update_time, "
+                                + "shop_ids=EXCLUDED.shop_ids",
+                        meta.lastUpdateTime, ids);
+            } catch (Exception e) {
+                throw new IllegalStateException("保存共享向量索引进度失败", e);
+            }
+            return;
+        }
         try {
             File file = new File(properties.getMetaPath());
             File parent = file.getParentFile();
@@ -152,14 +199,15 @@ class ShopIndexWriter {
         }
     }
 
-    private void saveStore(SimpleVectorStore store) {
+    private void saveStore(VectorStore store) {
+        if (!(store instanceof SimpleVectorStore simpleStore)) return;
         try {
             File file = new File(properties.getStorePath());
             File parent = file.getParentFile();
             if (parent != null && !parent.exists()) {
                 parent.mkdirs();
             }
-            store.save(file);
+            simpleStore.save(file);
         } catch (Exception e) {
             log.warn("保存向量库失败：{}", e.getMessage());
         }

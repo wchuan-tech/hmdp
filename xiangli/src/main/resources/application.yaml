@@ -124,6 +124,8 @@ xiangli:
     # Key 只从环境变量读：优先 DEEPSEEK_API_KEY，兼容旧的 XIANGLI_AI_KEY
     api-key: "${DEEPSEEK_API_KEY:${XIANGLI_AI_KEY:}}"
     model: deepseek-chat
+    # 单独指定视觉模型。默认 DeepSeek 文本模型不保证支持图片输入。
+    vision-model: ${XIANGLI_AI_VISION_MODEL:}
     connect-timeout-millis: 5000
     # 大模型首字节可能很慢，读超时给足
     read-timeout-millis: 30000
@@ -133,20 +135,39 @@ xiangli:
     # 单 Agent：工具调用上限 / 总耗时预算（不再有 Plan 分支）
     agent-max-steps: 4
     agent-timeout-millis: 25000
+    # 输出护栏：仅在本次真的调过工具时触发，校验不通过会重写一次，仍不通过降级为数据摘要
+    guard:
+      enabled: ${XIANGLI_AI_GUARD_ENABLED:true}
+      timeout-millis: ${XIANGLI_AI_GUARD_TIMEOUT_MILLIS:2000}
     # 舱壁：限制同时调用模型的请求数，超出的立刻降级（不排队）
     bulkhead:
       max-concurrent: 16
       wait-millis: 0
-    # 服务端会话记忆：关闭时完全走前端回放历史，行为不变
+    context:
+      max-prompt-tokens: 8000
+      reserve-completion-tokens: 1024
+      safety-margin-percent: 15
+      recent-turns: 4
+      max-message-chars: 2000
+      summary-enabled: true
+      summary-timeout-millis: 3000
+      max-summary-chars: 800
+      max-history-messages: 60
+    # 关闭时依赖前端回放，仍按 token 预算保留整轮，不生成摘要。
     memory:
       enabled: false
-      max-messages: 20
+      max-messages: 40 # 摘要来源的原文条数上限，不等于送给模型的条数
       max-conversations: 1000
+      store: ${XIANGLI_AI_MEMORY_STORE:lru} # 生产多实例可切 redis
+      ttl-days: 30
     # MCP 客户端：默认关闭；开启后第一次用到工具时才连接外部进程，连不上只降级
     mcp:
       enabled: false
       command: node
       args: ["../tools/mcp/demo-server.js"]
+      # 只暴露/排除哪些 MCP 工具（按原始工具名）；留空 = 全部、上限 20
+      include-tools: []
+      exclude-tools: []
       request-timeout-seconds: 5
       initialization-timeout-seconds: 5
     # 向量检索（语义补位）：默认关闭。DeepSeek 没有 /embeddings，必须单独配兼容服务
@@ -157,6 +178,11 @@ xiangli:
       base-url: ${EMBEDDING_BASE_URL:http://127.0.0.1:11434}
       api-key: ${EMBEDDING_API_KEY:}
       model: ${EMBEDDING_MODEL:bge-m3}
+      vector-store: ${XIANGLI_AI_VECTOR_STORE:simple}
+      vector-jdbc-url: ${XIANGLI_AI_VECTOR_JDBC_URL:jdbc:postgresql://127.0.0.1:15432/xiangli_vectors}
+      vector-jdbc-username: ${XIANGLI_AI_VECTOR_DB_USERNAME:xiangli}
+      vector-jdbc-password: ${XIANGLI_AI_VECTOR_DB_PASSWORD:}
+      vector-dimensions: ${XIANGLI_AI_VECTOR_DIMENSIONS:1024}
       timeout-millis: ${EMBEDDING_TIMEOUT_MILLIS:3000}
       store-path: ../data/vector/shops.json
       meta-path: ../data/vector/meta.json
@@ -192,20 +218,14 @@ logging:
     com.xiangli: debug
 
 # ---------------------------------------------------------------
-# Actuator：运维端点
-#   /actuator/health      健康检查（DB / Redis / AI 配置）
-#   /actuator/info        应用信息
-#   /actuator/metrics     指标（QPS、RT、连接池、JVM）
-#   /actuator/threaddump  线程栈
-#   /actuator/loggers     运行时改日志级别
-# 只暴露这几个；env / beans / heapdump 等敏感端点不开。
-# 生产建议再用 management.server.port 单独开一个端口。
+# Actuator：默认只暴露低敏健康状态与基础指标。
+# 线程栈和运行时日志控制只应通过受控运维入口操作，不向业务端口开放。
 # ---------------------------------------------------------------
 management:
   endpoints:
     web:
       exposure:
-        include: health,info,metrics,threaddump,loggers
+        include: health,info,metrics
   endpoint:
     health:
       show-details: always

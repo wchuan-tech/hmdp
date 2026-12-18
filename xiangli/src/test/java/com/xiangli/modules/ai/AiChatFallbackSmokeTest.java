@@ -34,6 +34,16 @@ class AiChatFallbackSmokeTest {
     private MockMvc mockMvc;
 
     @Test
+    void historyLimitRejectsOversizedRequestsOnly() throws Exception {
+        String item = "{\"role\":\"user\",\"content\":\"好\"}";
+        for (int size : new int[]{60, 61}) {
+            String body = "{\"messages\":[" + String.join(",", java.util.Collections.nCopies(size, item)) + "]}";
+            mockMvc.perform(post("/ai/chat").contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.success").value(size == 60));
+        }
+    }
+
+    @Test
     @DisplayName("无 Key：/ai/chat 正常返回兜底文案")
     void chat_falls_back_without_key() throws Exception {
         mockMvc.perform(post("/ai/chat")

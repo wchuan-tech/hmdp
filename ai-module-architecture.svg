@@ -1,0 +1,191 @@
+<svg xmlns="http://www.w3.org/2000/svg" lang="zh-CN" width="1400" height="900" viewBox="0 0 1400 900" role="img" aria-labelledby="title desc">
+<title id="title">巷里 AI 模块架构与对话执行链路</title>
+<desc id="desc">请求通过并发限制后，编排器先检索店铺，再组装上下文，交由单 Agent 调用模型及工具。最后返回回答、来源和执行轨迹。对话记忆使用进程内 LRU。</desc>
+<style>
+text{font-family:"Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;fill:#142d48}
+.code{font-family:Consolas,"Liberation Mono",monospace}
+</style>
+<defs>
+<marker id="a0" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 L2.5 5 Z" fill="#235BCC"/></marker>
+<marker id="a1" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 L2.5 5 Z" fill="#007B74"/></marker>
+<marker id="a2" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 L2.5 5 Z" fill="#BD442A"/></marker>
+</defs>
+<rect x="0" y="0" width="1400" height="900" rx="0" fill="#fff" stroke="none"/>
+<rect x="28" y="23" width="6" height="57" rx="3" fill="#235BCC" stroke="none"/>
+<text x="50" y="49" font-size="30" style="fill:#17334F" font-weight="700" text-anchor="start" class="ui">巷里 AI 模块架构</text>
+<text x="51" y="77" font-size="16" style="fill:#235BCC" font-weight="700" text-anchor="start" class="code">POST /ai/chat</text>
+<text x="197" y="77" font-size="15" style="fill:#496077" font-weight="400" text-anchor="start" class="ui">单 Agent 对话主链路与数据依赖</text>
+<path d="M810 52 h42" fill="none" stroke="#235BCC" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="none"  marker-end="url(#a0)"/>
+<text x="864" y="57" font-size="15" style="fill:#235BCC" font-weight="700" text-anchor="start" class="ui">同步控制流</text>
+<path d="M975 52 h42" fill="none" stroke="#007B74" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6 4"  marker-end="url(#a1)"/>
+<text x="1029" y="57" font-size="15" style="fill:#007B74" font-weight="700" text-anchor="start" class="ui">数据与上下文</text>
+<path d="M1163 52 h42" fill="none" stroke="#BD442A" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="3 5"  marker-end="url(#a2)"/>
+<text x="1217" y="57" font-size="15" style="fill:#BD442A" font-weight="700" text-anchor="start" class="ui">异常与降级</text>
+<rect x="22" y="101" width="1356" height="174" rx="17" fill="#eff5ff" stroke="none"/>
+<rect x="43" y="125" width="39" height="25" rx="7" fill="#235BCC" stroke="none"/>
+<text x="62.5" y="143" font-size="15" style="fill:white" font-weight="700" text-anchor="middle" class="code">01</text>
+<text x="43" y="182" font-size="19" style="fill:#235BCC" font-weight="700" text-anchor="start" class="ui">请求接入</text>
+<text x="43" y="209" font-size="19" style="fill:#235BCC" font-weight="700" text-anchor="start" class="ui">与意图路由</text>
+<text x="43" y="238" font-size="13" style="fill:#496077" font-weight="400" text-anchor="start" class="ui">入口与响应</text>
+<path d="M188 126v124" stroke="#235BCC" stroke-opacity=".17"/>
+<rect x="22" y="291" width="1356" height="174" rx="17" fill="#f4f2fc" stroke="none"/>
+<rect x="43" y="315" width="39" height="25" rx="7" fill="#6351AA" stroke="none"/>
+<text x="62.5" y="333" font-size="15" style="fill:white" font-weight="700" text-anchor="middle" class="code">02</text>
+<text x="43" y="372" font-size="19" style="fill:#6351AA" font-weight="700" text-anchor="start" class="ui">Agent 编排</text>
+<text x="43" y="399" font-size="19" style="fill:#6351AA" font-weight="700" text-anchor="start" class="ui">与状态机控制</text>
+<text x="43" y="428" font-size="13" style="fill:#496077" font-weight="400" text-anchor="start" class="ui">单路径执行</text>
+<path d="M188 316v124" stroke="#6351AA" stroke-opacity=".17"/>
+<rect x="22" y="481" width="1356" height="174" rx="17" fill="#eaf8f5" stroke="none"/>
+<rect x="43" y="505" width="39" height="25" rx="7" fill="#007B74" stroke="none"/>
+<text x="62.5" y="523" font-size="15" style="fill:white" font-weight="700" text-anchor="middle" class="code">03</text>
+<text x="43" y="562" font-size="19" style="fill:#007B74" font-weight="700" text-anchor="start" class="ui">工具调用</text>
+<text x="43" y="589" font-size="19" style="fill:#007B74" font-weight="700" text-anchor="start" class="ui">与混合检索</text>
+<text x="43" y="618" font-size="13" style="fill:#496077" font-weight="400" text-anchor="start" class="ui">RAG · 工具回调</text>
+<path d="M188 506v124" stroke="#007B74" stroke-opacity=".17"/>
+<rect x="22" y="671" width="1356" height="174" rx="17" fill="#eff4f8" stroke="none"/>
+<rect x="43" y="695" width="39" height="25" rx="7" fill="#17334F" stroke="none"/>
+<text x="62.5" y="713" font-size="15" style="fill:white" font-weight="700" text-anchor="middle" class="code">04</text>
+<text x="43" y="752" font-size="19" style="fill:#17334F" font-weight="700" text-anchor="start" class="ui">外部模型 API</text>
+<text x="43" y="779" font-size="19" style="fill:#17334F" font-weight="700" text-anchor="start" class="ui">与状态持久化</text>
+<text x="43" y="808" font-size="13" style="fill:#496077" font-weight="400" text-anchor="start" class="ui">Redis / MySQL</text>
+<path d="M188 696v124" stroke="#17334F" stroke-opacity=".17"/>
+<rect x="212" y="133" width="300" height="116" rx="12" fill="#dae3ee" stroke="none"/>
+<rect x="212" y="130" width="300" height="116" rx="12" fill="white" stroke="#cbd8e6"/>
+<rect x="228" y="145" width="4" height="19" rx="2" fill="#235BCC" stroke="none"/>
+<text x="241" y="161" font-size="18" style="fill:#17334F" font-weight="700" text-anchor="start" class="ui">对话入口与校验</text>
+<text x="227" y="183" font-size="13.6" style="fill:#235BCC" font-weight="700" text-anchor="start" class="code">(AiController / AiServiceImpl)</text>
+<text x="228" y="209" font-size="14.5" style="fill:#496077" font-weight="400" text-anchor="start" class="ui">校验 ChatRequest，最多 60 条</text>
+<text x="228" y="231" font-size="14.5" style="fill:#496077" font-weight="400" text-anchor="start" class="ui">接收当前问题、店铺与会话 ID</text>
+<rect x="620" y="133" width="300" height="116" rx="12" fill="#dae3ee" stroke="none"/>
+<rect x="620" y="130" width="300" height="116" rx="12" fill="white" stroke="#cbd8e6"/>
+<rect x="636" y="145" width="4" height="19" rx="2" fill="#235BCC" stroke="none"/>
+<text x="649" y="161" font-size="18" style="fill:#17334F" font-weight="700" text-anchor="start" class="ui">并发准入</text>
+<text x="635" y="183" font-size="13.6" style="fill:#235BCC" font-weight="700" text-anchor="start" class="code">(AiBulkhead)</text>
+<text x="636" y="209" font-size="14.5" style="fill:#496077" font-weight="400" text-anchor="start" class="ui">模型可用时申请并发许可</text>
+<text x="636" y="231" font-size="14.5" style="fill:#496077" font-weight="400" text-anchor="start" class="ui">默认上限 16，请求结束释放许可</text>
+<rect x="1028" y="133" width="300" height="116" rx="12" fill="#dae3ee" stroke="none"/>
+<rect x="1028" y="130" width="300" height="116" rx="12" fill="white" stroke="#cbd8e6"/>
+<rect x="1044" y="145" width="4" height="19" rx="2" fill="#235BCC" stroke="none"/>
+<text x="1057" y="161" font-size="18" style="fill:#17334F" font-weight="700" text-anchor="start" class="ui">回复组装与路由标记</text>
+<text x="1043" y="183" font-size="13.6" style="fill:#235BCC" font-weight="700" text-anchor="start" class="code">(AiReplyAssembler / AiRoute)</text>
+<text x="1044" y="209" font-size="14.5" style="fill:#496077" font-weight="400" text-anchor="start" class="ui">ChatReply 携带来源、链接与轨迹</text>
+<text x="1044" y="231" font-size="14.5" style="fill:#496077" font-weight="400" text-anchor="start" class="ui">按有无工具调用标记 SIMPLE / AGENT</text>
+<rect x="212" y="323" width="300" height="116" rx="12" fill="#dae3ee" stroke="none"/>
+<rect x="212" y="320" width="300" height="116" rx="12" fill="white" stroke="#cbd8e6"/>
+<rect x="228" y="335" width="4" height="19" rx="2" fill="#6351AA" stroke="none"/>
+<text x="241" y="351" font-size="18" style="fill:#17334F" font-weight="700" text-anchor="start" class="ui">对话编排</text>
+<text x="227" y="373" font-size="13.6" style="fill:#6351AA" font-weight="700" text-anchor="start" class="code">(AiChatOrchestrator)</text>
+<text x="228" y="399" font-size="14.5" style="fill:#496077" font-weight="400" text-anchor="start" class="ui">清洗输入，合并可选的会话历史</text>
+<text x="228" y="421" font-size="14.5" style="fill:#496077" font-weight="400" text-anchor="start" class="ui">预取当前店铺与候选店铺</text>
+<rect x="620" y="323" width="300" height="116" rx="12" fill="#dae3ee" stroke="none"/>
+<rect x="620" y="320" width="300" height="116" rx="12" fill="white" stroke="#cbd8e6"/>
+<rect x="636" y="335" width="4" height="19" rx="2" fill="#6351AA" stroke="none"/>
+<text x="649" y="351" font-size="18" style="fill:#17334F" font-weight="700" text-anchor="start" class="ui">上下文与预算</text>
+<text x="635" y="373" font-size="13.6" style="fill:#6351AA" font-weight="700" text-anchor="start" class="code">(AiPromptFactory / HistoryCompactor)</text>
+<text x="636" y="399" font-size="14.5" style="fill:#496077" font-weight="400" text-anchor="start" class="ui">合并规则、检索背景与历史摘要</text>
+<text x="636" y="421" font-size="14.5" style="fill:#496077" font-weight="400" text-anchor="start" class="ui">按整轮裁剪，保留最近 4 轮及当前问题</text>
+<rect x="1028" y="323" width="300" height="116" rx="12" fill="#dae3ee" stroke="none"/>
+<rect x="1028" y="320" width="300" height="116" rx="12" fill="white" stroke="#cbd8e6"/>
+<rect x="1044" y="335" width="4" height="19" rx="2" fill="#6351AA" stroke="none"/>
+<text x="1057" y="351" font-size="18" style="fill:#17334F" font-weight="700" text-anchor="start" class="ui">单 Agent 执行循环</text>
+<text x="1043" y="373" font-size="13.6" style="fill:#6351AA" font-weight="700" text-anchor="start" class="code">(AgentLoopFlow / AgentTrace)</text>
+<text x="1044" y="399" font-size="14.5" style="fill:#496077" font-weight="400" text-anchor="start" class="ui">记录工具调用与观察结果</text>
+<text x="1044" y="421" font-size="14.5" style="fill:#496077" font-weight="400" text-anchor="start" class="ui">默认最多 4 次工具调用，预算 25 秒</text>
+<rect x="212" y="513" width="300" height="116" rx="12" fill="#dae3ee" stroke="none"/>
+<rect x="212" y="510" width="300" height="116" rx="12" fill="white" stroke="#cbd8e6"/>
+<rect x="228" y="525" width="4" height="19" rx="2" fill="#007B74" stroke="none"/>
+<text x="241" y="541" font-size="18" style="fill:#17334F" font-weight="700" text-anchor="start" class="ui">店铺混合检索</text>
+<text x="227" y="563" font-size="13.6" style="fill:#007B74" font-weight="700" text-anchor="start" class="code">(AiRetrievalService)</text>
+<text x="228" y="589" font-size="14.5" style="fill:#496077" font-weight="400" text-anchor="start" class="ui">按区域和关键词找店，按品类兜底</text>
+<text x="228" y="611" font-size="14.5" style="fill:#496077" font-weight="400" text-anchor="start" class="ui">单店问答跳过推荐，候选最多 5 家</text>
+<rect x="620" y="513" width="300" height="116" rx="12" fill="#dae3ee" stroke="none"/>
+<rect x="620" y="510" width="300" height="116" rx="12" fill="white" stroke="#cbd8e6"/>
+<rect x="636" y="525" width="4" height="19" rx="2" fill="#007B74" stroke="none"/>
+<text x="649" y="541" font-size="18" style="fill:#17334F" font-weight="700" text-anchor="start" class="ui">可选向量召回</text>
+<text x="635" y="563" font-size="13.6" style="fill:#007B74" font-weight="700" text-anchor="start" class="code">(ShopVectorIndexer)</text>
+<text x="636" y="589" font-size="14.5" style="fill:#496077" font-weight="400" text-anchor="start" class="ui">候选不足 3 家时按相似度补充</text>
+<text x="636" y="611" font-size="14.5" style="fill:#496077" font-weight="400" text-anchor="start" class="ui">向量查询失败时沿用关键词结果</text>
+<rect x="1028" y="513" width="300" height="116" rx="12" fill="#dae3ee" stroke="none"/>
+<rect x="1028" y="510" width="300" height="116" rx="12" fill="white" stroke="#cbd8e6"/>
+<rect x="1044" y="525" width="4" height="19" rx="2" fill="#007B74" stroke="none"/>
+<text x="1057" y="541" font-size="18" style="fill:#17334F" font-weight="700" text-anchor="start" class="ui">工具注册与执行</text>
+<text x="1043" y="563" font-size="13.6" style="fill:#007B74" font-weight="700" text-anchor="start" class="code">(AiToolRegistry / AiToolBox)</text>
+<text x="1044" y="589" font-size="14.5" style="fill:#496077" font-weight="400" text-anchor="start" class="ui">查询店铺、详情和热门笔记</text>
+<text x="1044" y="611" font-size="14.5" style="fill:#496077" font-weight="400" text-anchor="start" class="ui">可选接入 MCP，工具结果回填模型</text>
+<rect x="212" y="703" width="300" height="116" rx="12" fill="#dae3ee" stroke="none"/>
+<rect x="212" y="700" width="300" height="116" rx="12" fill="white" stroke="#cbd8e6"/>
+<rect x="228" y="715" width="4" height="19" rx="2" fill="#17334F" stroke="none"/>
+<text x="241" y="731" font-size="18" style="fill:#17334F" font-weight="700" text-anchor="start" class="ui">业务数据与缓存</text>
+<text x="227" y="753" font-size="13.6" style="fill:#17334F" font-weight="700" text-anchor="start" class="code">(IShopService / AiSummaryService)</text>
+<text x="228" y="779" font-size="14.5" style="fill:#496077" font-weight="400" text-anchor="start" class="ui">MySQL 保存店铺、分类和笔记</text>
+<text x="228" y="801" font-size="14.5" style="fill:#496077" font-weight="400" text-anchor="start" class="ui">Redis 缓存店铺点评摘要，默认 6 小时</text>
+<rect x="620" y="703" width="300" height="116" rx="12" fill="#dae3ee" stroke="none"/>
+<rect x="620" y="700" width="300" height="116" rx="12" fill="white" stroke="#cbd8e6"/>
+<rect x="636" y="715" width="4" height="19" rx="2" fill="#17334F" stroke="none"/>
+<text x="649" y="731" font-size="18" style="fill:#17334F" font-weight="700" text-anchor="start" class="ui">会话记忆（默认关闭）</text>
+<text x="635" y="753" font-size="13.6" style="fill:#17334F" font-weight="700" text-anchor="start" class="code">(AiChatMemory)</text>
+<text x="636" y="779" font-size="14.5" style="fill:#496077" font-weight="400" text-anchor="start" class="ui">进程内 LRU，最多 1000 个会话</text>
+<text x="636" y="801" font-size="14.5" style="fill:#496077" font-weight="400" text-anchor="start" class="ui">保存最近 40 条原文与滚动摘要</text>
+<rect x="1028" y="703" width="300" height="116" rx="12" fill="#dae3ee" stroke="none"/>
+<rect x="1028" y="700" width="300" height="116" rx="12" fill="white" stroke="#cbd8e6"/>
+<rect x="1044" y="715" width="4" height="19" rx="2" fill="#17334F" stroke="none"/>
+<text x="1057" y="731" font-size="18" style="fill:#17334F" font-weight="700" text-anchor="start" class="ui">外部模型服务</text>
+<text x="1043" y="753" font-size="13.6" style="fill:#17334F" font-weight="700" text-anchor="start" class="code">(AiClient / ChatClient)</text>
+<text x="1044" y="779" font-size="14.5" style="fill:#496077" font-weight="400" text-anchor="start" class="ui">通过兼容接口调用 DeepSeek</text>
+<text x="1044" y="801" font-size="14.5" style="fill:#496077" font-weight="400" text-anchor="start" class="ui">执行对话推理与可选的历史摘要生成</text>
+<path d="M513 187 H619" fill="none" stroke="#235BCC" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="none"  marker-end="url(#a0)"/>
+<rect x="531.0" y="157" width="70" height="22" rx="6" fill="#ffffff" stroke="none"/>
+<text x="566" y="173" font-size="13.5" style="fill:#235BCC" font-weight="700" text-anchor="middle" class="ui">校验请求</text>
+<path d="M921 187 H1027" fill="none" stroke="#BD442A" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="3 5"  marker-end="url(#a2)"/>
+<rect x="923.0" y="157" width="102" height="22" rx="6" fill="#ffffff" stroke="none"/>
+<text x="974" y="173" font-size="13.5" style="fill:#BD442A" font-weight="700" text-anchor="middle" class="ui">缺密钥或满载</text>
+<path d="M734 247 V281 H362 V319" fill="none" stroke="#235BCC" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="none"  marker-end="url(#a0)"/>
+<rect x="474.0" y="270" width="140" height="22" rx="6" fill="#ffffff" stroke="none"/>
+<text x="544" y="286" font-size="13.5" style="fill:#235BCC" font-weight="700" text-anchor="middle" class="ui">取得许可，进入编排</text>
+<path d="M513 377 H619" fill="none" stroke="#007B74" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6 4"  marker-end="url(#a1)"/>
+<rect x="531.0" y="346" width="70" height="22" rx="6" fill="#ffffff" stroke="none"/>
+<text x="566" y="362" font-size="13.5" style="fill:#007B74" font-weight="700" text-anchor="middle" class="ui">传入背景</text>
+<path d="M921 377 H1027" fill="none" stroke="#007B74" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6 4"  marker-end="url(#a1)"/>
+<rect x="932.0" y="346" width="84" height="22" rx="6" fill="#ffffff" stroke="none"/>
+<text x="974" y="362" font-size="13.5" style="fill:#007B74" font-weight="700" text-anchor="middle" class="ui">提交上下文</text>
+<path d="M1114 319 V247" fill="none" stroke="#007B74" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6 4"  marker-end="url(#a1)"/>
+<rect x="1049.0" y="270" width="130" height="22" rx="6" fill="#ffffff" stroke="none"/>
+<text x="1114" y="286" font-size="13.5" style="fill:#007B74" font-weight="700" text-anchor="middle" class="ui">返回 FlowResult</text>
+<path d="M1253 319 V247" fill="none" stroke="#BD442A" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="3 5"  marker-end="url(#a2)"/>
+<rect x="1211.0" y="270" width="84" height="22" rx="6" fill="#ffffff" stroke="none"/>
+<text x="1253" y="286" font-size="13.5" style="fill:#BD442A" font-weight="700" text-anchor="middle" class="ui">异常时兜底</text>
+<path d="M283 437 V509" fill="none" stroke="#235BCC" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="none"  marker-end="url(#a0)"/>
+<rect x="255.0" y="461" width="56" height="22" rx="6" fill="#ffffff" stroke="none"/>
+<text x="283" y="477" font-size="13.5" style="fill:#235BCC" font-weight="700" text-anchor="middle" class="ui">预检索</text>
+<path d="M441 509 V437" fill="none" stroke="#007B74" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6 4"  marker-end="url(#a1)"/>
+<rect x="406.0" y="461" width="70" height="22" rx="6" fill="#ffffff" stroke="none"/>
+<text x="441" y="477" font-size="13.5" style="fill:#007B74" font-weight="700" text-anchor="middle" class="ui">返回候选</text>
+<path d="M513 568 H619" fill="none" stroke="#007B74" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6 4" marker-start="url(#a1)" marker-end="url(#a1)"/>
+<rect x="540.0" y="521" width="70" height="22" rx="6" fill="#ffffff" stroke="none"/>
+<text x="575" y="537" font-size="13.5" style="fill:#007B74" font-weight="700" text-anchor="middle" class="ui">补充候选</text>
+<path d="M1114 437 V509" fill="none" stroke="#235BCC" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="none"  marker-end="url(#a0)"/>
+<rect x="1079.0" y="461" width="70" height="22" rx="6" fill="#ffffff" stroke="none"/>
+<text x="1114" y="477" font-size="13.5" style="fill:#235BCC" font-weight="700" text-anchor="middle" class="ui">调用工具</text>
+<path d="M1253 509 V437" fill="none" stroke="#007B74" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6 4"  marker-end="url(#a1)"/>
+<rect x="1218.0" y="461" width="70" height="22" rx="6" fill="#ffffff" stroke="none"/>
+<text x="1253" y="477" font-size="13.5" style="fill:#007B74" font-weight="700" text-anchor="middle" class="ui">回填结果</text>
+<path d="M362 627 V699" fill="none" stroke="#007B74" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6 4" marker-start="url(#a1)" marker-end="url(#a1)"/>
+<rect x="296.0" y="650" width="132" height="22" rx="6" fill="#ffffff" stroke="none"/>
+<text x="362" y="666" font-size="13.5" style="fill:#007B74" font-weight="700" text-anchor="middle" class="ui">查店铺 / ID 回查</text>
+<path d="M877 437 V462 H973 V663 H874 V699" fill="none" stroke="#007B74" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6 4" marker-start="url(#a1)" marker-end="url(#a1)"/>
+<rect x="934.0" y="557" width="78" height="22" rx="6" fill="#ffffff" stroke="none"/>
+<text x="973" y="573" font-size="13.5" style="fill:#007B74" font-weight="700" text-anchor="middle" class="ui">读写摘要</text>
+<path d="M711 699 V670 H562 V580 M562 556 V551 H524 V458 H492 V437" fill="none" stroke="#007B74" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6 4" marker-start="url(#a1)" marker-end="url(#a1)"/>
+<rect x="525.0" y="592" width="74" height="22" rx="6" fill="#ffffff" stroke="none"/>
+<text x="562" y="608" font-size="13.5" style="fill:#007B74" font-weight="700" text-anchor="middle" class="ui">读历史</text>
+<rect x="525.0" y="618" width="74" height="22" rx="6" fill="#ffffff" stroke="none"/>
+<text x="562" y="634" font-size="13.5" style="fill:#007B74" font-weight="700" text-anchor="middle" class="ui">写问答</text>
+<path d="M1329 378 H1353 V756 H1329" fill="none" stroke="#235BCC" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="none" marker-start="url(#a0)" marker-end="url(#a0)"/>
+<rect x="1331.0" y="637" width="44" height="22" rx="6" fill="#ffffff" stroke="none"/>
+<text x="1353" y="653" font-size="13.5" style="fill:#235BCC" font-weight="700" text-anchor="middle" class="ui">调用</text>
+<rect x="1331.0" y="659" width="44" height="22" rx="6" fill="#ffffff" stroke="none"/>
+<text x="1353" y="675" font-size="13.5" style="fill:#235BCC" font-weight="700" text-anchor="middle" class="ui">模型</text>
+<text x="32" y="877" font-size="14" style="fill:#235BCC" font-weight="700" text-anchor="start" class="ui">执行约定</text>
+<text x="116" y="877" font-size="14" style="fill:#496077" font-weight="400" text-anchor="start" class="ui">统一走单 Agent，路由标签在回答后生成。仅成功问答写入记忆，历史摘要超时则按整轮截断。</text>
+<text x="1366" y="877" font-size="13" style="fill:#496077" font-weight="700" text-anchor="end" class="code">XIANGLI   /   AI  MODULE     01</text>
+</svg>

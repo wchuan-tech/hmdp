@@ -16,7 +16,9 @@ import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.embedding.EmbeddingRequest;
 import org.springframework.ai.embedding.EmbeddingResponse;
 import org.springframework.ai.vectorstore.SimpleVectorStore;
+import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -45,7 +47,7 @@ class ShopVectorIndexerTest {
     private IShopService shopService;
     private IShopTypeService shopTypeService;
     private SimpleVectorStore store;
-    private ObjectProvider<SimpleVectorStore> provider;
+    private ObjectProvider<VectorStore> provider;
     private ShopVectorIndexer indexer;
 
     @BeforeEach
@@ -67,7 +69,9 @@ class ShopVectorIndexerTest {
         provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(store);
 
-        ShopIndexWriter writer = new ShopIndexWriter(properties, shopService, shopTypeService, new ObjectMapper());
+        ObjectProvider<JdbcTemplate> jdbcProvider = mock(ObjectProvider.class);
+        ShopIndexWriter writer = new ShopIndexWriter(properties, shopService, shopTypeService,
+                new ObjectMapper(), jdbcProvider);
         indexer = new ShopVectorIndexer(provider, properties, shopService, writer);
     }
 

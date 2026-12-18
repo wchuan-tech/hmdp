@@ -1,11 +1,12 @@
 package com.xiangli.modules.ai.service;
 
-import com.xiangli.modules.user.entity.User;
-
+import com.xiangli.common.result.Result;
 import com.xiangli.modules.ai.dto.BlogDraft;
 import com.xiangli.modules.ai.dto.ChatMessage;
+import com.xiangli.modules.ai.dto.ChatRequest;
 import com.xiangli.modules.ai.dto.ChatReply;
 import com.xiangli.modules.ai.dto.ShopAiSummary;
+import org.springframework.ai.content.Media;
 
 import java.util.List;
 
@@ -34,8 +35,11 @@ public interface IAiService {
      */
     ShopAiSummary summarizeShop(Long shopId, boolean refresh);
 
+    /** 请求层防滥用上限独立于实际的对话预算。 */
+    Result chat(ChatRequest request);
+
     /**
-     * 多轮对话（自动路由）。
+     * 多轮对话。
      *
      * @param messages 历史消息（只接受 user / assistant）
      * @param shopId   当前浏览的店铺，可为空
@@ -64,6 +68,8 @@ public interface IAiService {
      * @param conversationId 服务端会话 id；为空则退回前端回放历史
      */
     ChatReply chat(List<ChatMessage> messages, Long shopId, String mode, String conversationId);
+
+    ChatReply chat(List<ChatMessage> messages, Long shopId, String mode, String conversationId, List<Media> media);
 
     /** 清空某个会话的服务端记忆 */
     void clearConversation(String conversationId);

@@ -1,6 +1,7 @@
 package com.xiangli.modules.ai.chat;
 
 import cn.hutool.core.util.StrUtil;
+import com.xiangli.modules.ai.AiProperties;
 import com.xiangli.modules.ai.dto.ChatMessage;
 import com.xiangli.modules.ai.memory.AiChatMemory;
 import lombok.RequiredArgsConstructor;
@@ -9,48 +10,42 @@ import org.springframework.stereotype.Component;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * 对话历史的清洗与会话记忆读取。
- * <p>
- * 从 {@code AiServiceImpl} 抽出来，口径没变：只留 user/assistant、去空、单条截断 500 字、
- * 最多 10 条；记忆开启时以服务端历史为准，前端只贡献最新一句。
- */
+/** 过滤非法角色和空白消息，限制历史单条长度。当前问题保留全文，整轮预算交给 HistoryCompactor。 */
 @Component
 @RequiredArgsConstructor
 public class AiConversationSupport {
-
-    /** 对话时最多带多少条历史，太多会拖长首字节时间 */
-    static final int MAX_HISTORY = 10;
-
-    /** 单条消息截断长度 */
-    static final int MAX_CONTENT_CHARS = 500;
-
     private final AiChatMemory aiChatMemory;
+    private final AiProperties properties;
 
-    /** 只保留 user/assistant、去空、截断、限制条数——前端传什么都别全信 */
     public List<ChatMessage> sanitize(List<ChatMessage> messages) {
-        if (messages == null || messages.isEmpty()) {
-            return List.of();
-        }
-        List<ChatMessage> list = new ArrayList<>();
-        for (ChatMessage message : messages) {
-            if (message == null || message.content() == null) {
-                continue;
-            }
-            String content = message.content().trim();
-            if (content.isEmpty()) {
-                continue;
-            }
-            String role = "assistant".equals(message.role()) ? "assistant" : "user";
-            list.add(new ChatMessage(role, StrUtil.maxLength(content, MAX_CONTENT_CHARS)));
-        }
-        if (list.size() > MAX_HISTORY) {
-            return new ArrayList<>(list.subList(list.size() - MAX_HISTORY, list.size()));
-        }
-        return list;
+        return normalize(messages, properties.getContext().getMaxMessageChars());
     }
 
-    /** 服务端历史 + 最新一句，再走一遍 sanitize 兜底（单条截断、条数上限） */
+    public static List<ChatMessage> normalize(List<ChatMessage> messages, int maxChars) {
+        List<ChatMessage> result = new ArrayList<>();
+        if (messages == null) return result;
+        String role = null;
+        StringBuilder text = new StringBuilder();
+        for (ChatMessage message : messages) {
+            if (message == null || StrUtil.isBlank(message.content())
+                    || !("user".equals(message.role()) || "assistant".equals(message.role()))) continue;
+            if (role == null && "assistant".equals(message.role())) continue;
+            if (role != null && !role.equals(message.role())) {
+                result.add(new ChatMessage(role, text.toString()).limited(maxChars));
+                text.setLength(0);
+            }
+            role = message.role();
+            if (!text.isEmpty()) text.append('\n');
+            text.append(message.content().strip());
+        }
+        if (role != null) {
+            ChatMessage last = new ChatMessage(role, text.toString());
+            result.add("user".equals(role) ? last : last.limited(maxChars));
+        }
+        return result;
+    }
+
+    /** 服务端历史只追加当前问题，不重复回放前端历史。 */
     public List<ChatMessage> mergeHistory(String conversationId, String latestUser) {
         List<ChatMessage> merged = new ArrayList<>(aiChatMemory.history(conversationId));
         if (StrUtil.isNotBlank(latestUser)) {

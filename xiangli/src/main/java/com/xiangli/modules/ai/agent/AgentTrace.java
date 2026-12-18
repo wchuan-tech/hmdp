@@ -41,6 +41,9 @@ public class AgentTrace {
 
     private String lastObservation;
 
+    /** 本轮所有工具返回的原始文本，供输出护栏核对事实（不只保留最后一条） */
+    private final List<String> observations = new ArrayList<>();
+
     public AgentTrace(int maxToolCalls, long deadline) {
         this.maxToolCalls = Math.max(1, maxToolCalls);
         this.deadline = deadline;
@@ -50,7 +53,57 @@ public class AgentTrace {
     public synchronized void record(String name, String args, String observation) {
         toolCalls++;
         lastObservation = observation;
+        if (observation != null) {
+            observations.add(observation);
+        }
         steps.add("第 " + toolCalls + " 次工具调用：" + name + describeArgs(args) + " → " + oneLine(observation));
+    }
+
+    /** 本轮全部 tool observation（每轮工具返回的原文，供护栏核对） */
+    public synchronized List<String> observations() {
+        return new ArrayList<>(observations);
+    }
+
+    /** 距离软预算截止还有多少毫秒（护栏/重写不能越过这个预算） */
+    public synchronized long remainingMillis() {
+        return Math.max(0L, deadline - System.currentTimeMillis());
+    }
+
+    /**
+     * 由 observation 拼出的简短事实摘要：护栏重写仍不通过时的确定性兜底。
+     * 不调用模型、不引入任何 observation 之外的信息。
+     */
+    public synchronized String factSummary() {
+        List<String> lines = new ArrayList<>();
+        for (String observation : observations) {
+            if (StrUtil.isBlank(observation)) {
+                continue;
+            }
+            for (String raw : observation.split("\\R")) {
+                String line = raw.trim();
+                if (line.isEmpty()) {
+                    continue;
+                }
+                String shortened = line.length() > 120 ? line.substring(0, 120) + "…" : line;
+                if (!lines.contains(shortened)) {
+                    lines.add(shortened);
+                }
+                if (lines.size() >= 6) {
+                    break;
+                }
+            }
+            if (lines.size() >= 6) {
+                break;
+            }
+        }
+        if (lines.isEmpty()) {
+            return "暂时没有查到可用的数据。";
+        }
+        String body = String.join("\n", lines);
+        if (body.length() > 300) {
+            body = body.substring(0, 300) + "…";
+        }
+        return "根据已查到的数据：\n" + body;
     }
 
     /** 最终回答那一步，让 steps 的语义仍然是「用户可感知的步数」 */

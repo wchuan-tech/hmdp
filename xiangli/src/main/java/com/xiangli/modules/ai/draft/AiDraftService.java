@@ -1,11 +1,10 @@
 package com.xiangli.modules.ai.draft;
 
 import cn.hutool.core.util.StrUtil;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.xiangli.modules.ai.AiClient;
 import com.xiangli.modules.ai.AiProperties;
 import com.xiangli.modules.ai.dto.BlogDraft;
-import com.xiangli.modules.ai.json.JsonExtractor;
+import com.xiangli.modules.ai.dto.BlogDraftOutput;
 import com.xiangli.modules.ai.prompt.AiPromptFactory;
 import com.xiangli.modules.shop.entity.Shop;
 import com.xiangli.modules.shop.service.IShopService;
@@ -14,10 +13,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 /**
- * 探店笔记草稿：调模型 → 解析 JSON → 失败降级成模板。
+ * 探店笔记草稿：调模型并映射结构化输出 → 校验字段 → 失败降级成模板。
  * <p>
  * 行为与拆分前一致：店铺不存在给占位文案、没 Key 用模板、模型不按 JSON 返回时
- * 用「首行标题 + 其余正文」兜底。
+ * 字段缺失或调用失败时使用模板兜底。
  */
 @Slf4j
 @Component
@@ -28,7 +27,6 @@ public class AiDraftService {
     private final AiClient aiClient;
     private final IShopService shopService;
     private final AiPromptFactory promptFactory;
-    private final JsonExtractor jsonExtractor;
 
     public BlogDraft draftBlog(Long shopId, String keywords, String style) {
         Shop shop = shopId == null ? null : shopService.getById(shopId);
@@ -39,34 +37,24 @@ public class AiDraftService {
             return templateDraft(shop, keywords, "未配置 AI Key，已用模板生成");
         }
         try {
-            String answer = aiClient.chat(promptFactory.draftSystem(),
-                    promptFactory.buildDraftPrompt(shop, keywords, style));
-            BlogDraft parsed = parseDraft(answer);
+            BlogDraftOutput output = aiClient.chatStructured(promptFactory.draftSystem(),
+                    promptFactory.buildDraftPrompt(shop, keywords, style), BlogDraftOutput.class);
+            BlogDraft parsed = parseDraft(output);
             if (parsed != null) {
                 return parsed;
             }
-            // 模型没按 JSON 返回：第一行当标题，剩下的当正文
-            String[] lines = answer.split("\\R", 2);
-            String title = StrUtil.blankToDefault(lines[0].trim(), shop.getName() + "探店");
-            String content = lines.length > 1 ? lines[1].trim() : answer.trim();
-            return new BlogDraft(StrUtil.maxLength(title, 20), content, true, "AI 未按 JSON 返回，已降级解析");
+            return templateDraft(shop, keywords, "AI 返回字段不完整，已用模板生成");
         } catch (Exception e) {
             log.warn("AI 生成笔记失败，降级为模板：{}", e.getMessage());
             return templateDraft(shop, keywords, "AI 调用失败，已用模板生成");
         }
     }
 
-    BlogDraft parseDraft(String answer) {
-        JsonNode root = jsonExtractor.tryParse(answer);
-        if (root == null) {
+    BlogDraft parseDraft(BlogDraftOutput output) {
+        if (output == null || StrUtil.isBlank(output.title()) || StrUtil.isBlank(output.content())) {
             return null;
         }
-        String title = root.path("title").asText("").trim();
-        String content = root.path("content").asText("").trim();
-        if (title.isEmpty() || content.isEmpty()) {
-            return null;
-        }
-        return new BlogDraft(StrUtil.maxLength(title, 20), content, false, null);
+        return new BlogDraft(StrUtil.maxLength(output.title().trim(), 20), output.content().trim(), false, null);
     }
 
     /** 没有 Key / 调用失败时的模板文案，保证页面始终有东西可填 */

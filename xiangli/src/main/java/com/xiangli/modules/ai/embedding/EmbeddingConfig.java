@@ -8,6 +8,7 @@ import org.springframework.ai.openai.OpenAiEmbeddingOptions;
 import org.springframework.ai.openai.api.OpenAiApi;
 import org.springframework.ai.vectorstore.SimpleVectorStore;
 import org.springframework.ai.vectorstore.VectorStore;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -66,6 +67,7 @@ public class EmbeddingConfig {
 
     @Bean
     @ConditionalOnExpression(CONDITION)
+    @ConditionalOnProperty(prefix = "xiangli.ai.embedding", name = "vector-store", havingValue = "simple", matchIfMissing = true)
     public SimpleVectorStore aiVectorStore(EmbeddingModel embeddingModel, EmbeddingProperties properties) {
         SimpleVectorStore store = SimpleVectorStore.builder(embeddingModel).build();
         File file = new File(properties.getStorePath());

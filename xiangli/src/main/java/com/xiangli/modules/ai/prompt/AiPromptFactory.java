@@ -29,22 +29,6 @@ public class AiPromptFactory {
             pros 和 cons 各最多 3 条，每条 20 字以内；没有槽点时 cons 返回空数组。
             只根据给出的评价归纳，不要编造没出现过的信息。""";
 
-    private static final String SYSTEM_CHAT = """
-            你是「巷里」本地生活平台的探店助手，语气轻松、简洁。
-            你能帮用户找店、判断某家店适不适合自己、解释优惠券和探店笔记怎么用。
-            要求：
-            1. 如果上下文里有【数据检索结果】，必须优先依据它回答，并带上店名和评分；
-               里面写着「没有查到」时，就如实说没查到，并建议换个区域或关键词；
-            2. 没有检索结果时，只根据对话信息和常识回答，不确定就直说「这个我不太确定」；
-            3. 不要编造营业时间、价格、库存、优惠券面额；
-            4. 提到检索结果里的店铺时，请原样写出店名（前端会自动把店名变成可点击链接），
-               不要自己编 URL 或链接格式；
-            5. 回答控制在 120 字以内，能分点就分点。""";
-
-    public String chatSystem() {
-        return SYSTEM_CHAT;
-    }
-
     public String draftSystem() {
         return SYSTEM_DRAFT;
     }
@@ -54,12 +38,12 @@ public class AiPromptFactory {
     }
 
     /**
-     * 系统提示词 + 上下文。
+     * 动态上下文（不含固定行为规则：规则已集中到 {@code AgentDefinition}）。
      * <p>
      * 两种情况：用户正在看某家店（shopId），或者问了一个带区域/品类的问题（检索结果）。
      */
     public String buildChatSystem(Shop current, List<Shop> related, boolean searched, String fallbackNote) {
-        StringBuilder sb = new StringBuilder(SYSTEM_CHAT);
+        StringBuilder sb = new StringBuilder();
 
         if (current != null) {
             sb.append("\n用户当前正在浏览这家店：").append(current.getName())

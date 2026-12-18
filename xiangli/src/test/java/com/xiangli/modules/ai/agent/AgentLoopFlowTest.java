@@ -1,6 +1,7 @@
 package com.xiangli.modules.ai.agent;
 
 import com.xiangli.modules.ai.AiClient;
+import com.xiangli.modules.ai.AiErrorCodes;
 import com.xiangli.modules.ai.AiException;
 import com.xiangli.modules.ai.AiProperties;
 import com.xiangli.modules.ai.agent.guard.GuardVerdict;
@@ -12,8 +13,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.metadata.ChatGenerationMetadata;
+import org.springframework.ai.chat.metadata.ChatResponseMetadata;
+import org.springframework.ai.chat.metadata.DefaultUsage;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.openai.api.OpenAiApi;
 import org.springframework.ai.tool.ToolCallback;
 
 import java.util.ArrayList;
@@ -26,6 +31,7 @@ import java.util.concurrent.Future;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -40,11 +46,12 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * {@link AgentLoopFlow} 的编排测试（框架驱动版）。
+ * {@link AgentLoopFlow} 的编排测试（AiClient 驱动工具循环版）。
  * <p>
- * 工具循环在真实环境里发生在 {@code ChatModel} 内部，这里用 mock 的 {@link AiClient}
+ * 工具循环在真实环境里由 {@code AiClient} 驱动；这里用 mock 的 {@link AiClient}
  * 模拟「工具已经执行过」的效果：往请求级 {@link AgentTrace} 里写轨迹、往 shops 收集器里塞店铺，
- * 再返回最终文本。轨迹与上限的细节逻辑在 {@link TracedToolCallingManagerTest} 里单独测。
+ * 再返回最终文本。AiClient 的循环与逐轮 usage 聚合在 {@link AiClientToolLoopTest} 里单独测，
+ * 轨迹与上限的细节逻辑在 {@link TracedToolCallingManagerTest} 里单独测。
  */
 class AgentLoopFlowTest {
 
@@ -220,6 +227,19 @@ class AgentLoopFlowTest {
         assertEquals(2, result.toolCalls(), "两次工具调用都要计数");
         assertEquals(3, result.steps().size(), "两次工具 + 最终回答");
     }
+    // ---------------------------------------------------------------- 能力/缓存
+
+    @Test
+    @DisplayName("⑱ 不支持 tools 的模型：在调用模型前抛明确 code，便于上层降级")
+    void unsupported_tools_model_fails_fast() {
+        properties.setModel("deepseek-reasoner");
+
+        AiException exception = assertThrows(AiException.class, () -> flow.run(ask(), "system"));
+
+        assertEquals(AiErrorCodes.CAPABILITY_TOOLS_UNSUPPORTED, exception.getCode());
+        verify(aiClient, never()).chatWithTools(anyList(), anyList(), anyMap());
+    }
+
     // ---------------------------------------------------------------- 护栏
 
     private OutputGuard enabledGuard() {
@@ -387,9 +407,83 @@ class AgentLoopFlowTest {
         assertEquals(150, result.metadata().promptTokens());
         assertEquals(30, result.metadata().completionTokens());
         assertEquals(180, result.metadata().totalTokens());
-        assertEquals(4, result.metadata().getClass().getRecordComponents().length,
-                "metadata 仍是 4 个字段，不新增对外字段");
+        assertEquals(7, result.metadata().getClass().getRecordComponents().length,
+                "AiResponseMetadata 新增 3 个可选成本字段，ChatReply 7 字段不变");
         verify(aiClient, times(1)).chatWithTools(anyList(), anyList(), anyMap());
+    }
+
+    @Test
+    @DisplayName("⑲ 主调用与护栏都拿到缓存/推理明细：三个可选成本字段也累加")
+    void guard_optional_cost_fields_are_merged() {
+        OutputGuard guard = enabledGuard();
+        ChatResponse response = guardResponseWithNativeUsage("查到了", 100, 20, 40, 2);
+        when(aiClient.chatWithTools(anyList(), anyList(), anyMap())).thenAnswer(invocation -> {
+            AgentTrace trace = (AgentTrace) ((Map<String, Object>) invocation.getArgument(2)).get(AgentTrace.KEY);
+            trace.record("searchShop", "{}", "查到 1 家店");
+            return response;
+        });
+        when(guard.check(any(), anyString(), anyString(), anyList(), any(), anyLong()))
+                .thenReturn(new OutputGuard.GuardOutcome(
+                        new GuardVerdict(true, List.of(), ""),
+                        new AiResponseMetadata(50, 10, 60, "STOP", 30, 20, 1), null));
+
+        FlowResult result = flowWith(guard).run(ask(), "system", "预加载检索数据", null);
+
+        assertEquals(150, result.metadata().promptTokens());
+        assertEquals(30, result.metadata().completionTokens());
+        assertEquals(180, result.metadata().totalTokens());
+        assertEquals(70, result.metadata().promptCacheHitTokens(), "主调用 40 + 护栏 30");
+        assertEquals(80, result.metadata().promptCacheMissTokens(), "主调用 60 + 护栏 20");
+        assertEquals(3, result.metadata().reasoningTokens(), "主调用 2 + 护栏 1");
+        assertEquals("STOP", result.metadata().finishReason(), "finishReason 仍取主调用");
+    }
+
+    @Test
+    @DisplayName("⑳ 任一调用缺缓存/推理明细：对应聚合字段保持 null，不拿部分值冒充全量")
+    void guard_optional_cost_fields_stay_null_when_any_call_missing() {
+        OutputGuard guard = enabledGuard();
+        ChatResponse response = guardResponseWithNativeUsage("查到了", 100, 20, 40, 2);
+        when(aiClient.chatWithTools(anyList(), anyList(), anyMap())).thenAnswer(invocation -> {
+            AgentTrace trace = (AgentTrace) ((Map<String, Object>) invocation.getArgument(2)).get(AgentTrace.KEY);
+            trace.record("searchShop", "{}", "查到 1 家店");
+            return response;
+        });
+        when(guard.check(any(), anyString(), anyString(), anyList(), any(), anyLong()))
+                .thenReturn(new OutputGuard.GuardOutcome(
+                        new GuardVerdict(true, List.of(), ""), usage(50, 10), null));
+
+        FlowResult result = flowWith(guard).run(ask(), "system", "预加载检索数据", null);
+
+        assertEquals(150, result.metadata().promptTokens());
+        assertEquals(30, result.metadata().completionTokens());
+        assertEquals(180, result.metadata().totalTokens());
+        assertNull(result.metadata().promptCacheHitTokens(), "护栏缺缓存命中，聚合值保持 null");
+        assertNull(result.metadata().promptCacheMissTokens());
+        assertNull(result.metadata().reasoningTokens(), "护栏缺 reasoning，聚合值保持 null");
+    }
+
+    @Test
+    @DisplayName("㉑ 工具预算耗尽兜底：带上已发生主调用的累计用量")
+    void budget_fallback_reports_partial_usage() {
+        when(aiClient.chatWithTools(anyList(), anyList(), anyMap())).thenAnswer(invocation -> {
+            Map<String, Object> context = invocation.getArgument(2);
+            AgentTrace trace = (AgentTrace) context.get(AgentTrace.KEY);
+            trace.record("searchShop", "{}", "查到 1 家店");
+            context.put(AiClient.PARTIAL_USAGE_KEY, new AiClient.PartialUsage(
+                    new AiResponseMetadata(120, 25, 145, "TOOL_CALLS", 80, 40, 3)));
+            throw new AiException("工具调用次数超过上限", "TOOL_LIMIT");
+        });
+
+        FlowResult result = flow.run(ask(), "");
+
+        assertTrue(result.reply().contains("工具调用次数到上限"));
+        assertEquals(120, result.metadata().promptTokens());
+        assertEquals(25, result.metadata().completionTokens());
+        assertEquals(145, result.metadata().totalTokens());
+        assertEquals(80, result.metadata().promptCacheHitTokens());
+        assertEquals(40, result.metadata().promptCacheMissTokens());
+        assertEquals(3, result.metadata().reasoningTokens());
+        assertTrue(result.steps().contains("工具预算耗尽，用已查到的数据兜底"));
     }
 
     private static ChatResponse guardResponseWithUsage(String content, int prompt, int completion) {
@@ -408,6 +502,23 @@ class AgentLoopFlowTest {
         when(metadata.getUsage()).thenReturn(usage);
         when(response.getMetadata()).thenReturn(metadata);
         return response;
+    }
+
+    private static ChatResponse guardResponseWithNativeUsage(String content, int prompt, int completion,
+                                                             int cacheHit, int reasoning) {
+        // OpenAiApi.Usage 构造顺序是 completionTokens, promptTokens, totalTokens
+        OpenAiApi.Usage nativeUsage = new OpenAiApi.Usage(completion, prompt, prompt + completion,
+                new OpenAiApi.Usage.PromptTokensDetails(null, cacheHit),
+                new OpenAiApi.Usage.CompletionTokenDetails(reasoning, null, null, null));
+        ChatResponseMetadata metadata = ChatResponseMetadata.builder()
+                .id("main-response")
+                .model("deepseek-chat")
+                .usage(new DefaultUsage(prompt, completion, prompt + completion, nativeUsage))
+                .build();
+        Generation generation = new Generation(
+                AssistantMessage.builder().content(content).build(),
+                ChatGenerationMetadata.builder().finishReason("STOP").build());
+        return ChatResponse.builder().generations(List.of(generation)).metadata(metadata).build();
     }
 
     // ---------------------------------------------------------------- 辅助

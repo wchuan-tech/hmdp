@@ -1,7 +1,10 @@
 package com.xiangli.modules.ai.chat;
 
 import cn.hutool.core.util.StrUtil;
+import com.xiangli.common.context.UserHolder;
 import com.xiangli.modules.ai.AiBulkhead;
+import com.xiangli.modules.ai.AiErrorCodes;
+import com.xiangli.modules.ai.AiException;
 import com.xiangli.modules.ai.AiProperties;
 import com.xiangli.modules.ai.agent.AgentDefinition;
 import com.xiangli.modules.ai.agent.AgentLoopFlow;
@@ -98,6 +101,10 @@ public class AiChatOrchestrator {
         try {
             return assemble(prepare(safe, shopId, latestUser, rawConversationId, steps), media);
         } catch (Exception e) {
+            if (e instanceof AiException ai && (AiErrorCodes.CAPABILITY_TOOLS_UNSUPPORTED.equals(ai.getCode())
+                    || AiErrorCodes.CAPABILITY_JSON_UNSUPPORTED.equals(ai.getCode()))) {
+                steps.add("降级：" + ai.getMessage() + "（" + ai.getCode() + "）");
+            }
             log.warn("AI 对话失败，降级为提示语：{}", e.getMessage());
             return new ChatReply(ERROR_REPLY, true, List.of(), List.of(), AiRoute.SIMPLE.name(), steps);
         } finally {
@@ -153,9 +160,11 @@ public class AiChatOrchestrator {
 
     /** 唯一的执行体：带工具的 Agent；route 由实际工具调用次数反推 */
     private ChatReply assemble(Prepared p, List<Media> media) {
+        var user = UserHolder.getUser();
+        Long userId = user == null ? null : user.getId();
         FlowResult flow = media == null || media.isEmpty()
-                ? agentLoopFlow.run(p.history(), p.context(), p.dataContext())
-                : agentLoopFlow.run(p.history(), p.context(), p.dataContext(), media);
+                ? agentLoopFlow.run(p.history(), p.context(), p.dataContext(), null, userId, p.conversationId())
+                : agentLoopFlow.run(p.history(), p.context(), p.dataContext(), media, userId, p.conversationId());
 
         assembler.mergeLinks(p.links(), flow.shops());
         p.steps().addAll(flow.steps());

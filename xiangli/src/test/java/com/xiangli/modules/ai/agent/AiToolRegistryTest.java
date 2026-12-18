@@ -1,5 +1,8 @@
 package com.xiangli.modules.ai.agent;
 
+import com.xiangli.modules.ai.AiProperties;
+import com.xiangli.modules.ai.agent.action.AiActionToolBox;
+import com.xiangli.modules.ai.agent.action.PendingActionService;
 import com.xiangli.modules.ai.mcp.McpClientProperties;
 import com.xiangli.modules.ai.mcp.McpToolCallbackAdapter;
 import com.xiangli.modules.ai.mcp.McpToolProvider;
@@ -10,6 +13,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.ToolDefinition;
+import org.springframework.data.redis.core.StringRedisTemplate;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -27,6 +31,9 @@ class AiToolRegistryTest {
     private AiToolBox toolBox;
     private McpToolProvider mcpToolProvider;
     private McpClientProperties mcpProperties;
+    private AiActionToolBox actionToolBox;
+    private PendingActionService pendingActionService;
+    private AiProperties aiProperties;
     private AiToolRegistry registry;
 
     @BeforeEach
@@ -34,7 +41,11 @@ class AiToolRegistryTest {
         toolBox = new AiToolBox(mock(IShopService.class), mock(IBlogService.class));
         mcpToolProvider = mock(McpToolProvider.class);
         mcpProperties = new McpClientProperties();
-        registry = new AiToolRegistry(toolBox, mcpToolProvider, mcpProperties);
+        actionToolBox = new AiActionToolBox(mock(IShopService.class), mock(StringRedisTemplate.class));
+        pendingActionService = mock(PendingActionService.class);
+        aiProperties = new AiProperties();
+        registry = new AiToolRegistry(toolBox, mcpToolProvider, mcpProperties,
+                actionToolBox, pendingActionService, aiProperties);
     }
 
     @Test
@@ -145,6 +156,26 @@ class AiToolRegistryTest {
             assertTrue(!metadata.requiresConfirmation(), "确认逻辑尚未实现，不能悄悄要求确认");
             assertEquals(callback.getToolDefinition().name(), metadata.name());
         }
+    }
+
+    @Test
+    @DisplayName("演示写工具默认关闭；开启后出现且 requiresConfirmation=true")
+    void sample_write_tool_is_opt_in_and_requires_confirmation() {
+        when(mcpToolProvider.toolCallbacks()).thenReturn(List.of());
+        assertEquals(3, names().size(), "默认不注册 favoriteShop");
+
+        aiProperties.getActions().setSampleEnabled(true);
+        AiToolRegistry enabled = new AiToolRegistry(toolBox, mcpToolProvider, mcpProperties,
+                actionToolBox, pendingActionService, aiProperties);
+        List<String> enabledNames = enabled.toolCallbacks().stream()
+                .map(callback -> callback.getToolDefinition().name()).toList();
+        assertTrue(enabledNames.contains("favoriteShop"));
+        ToolCallback favorite = enabled.toolCallbacks().stream()
+                .filter(callback -> "favoriteShop".equals(callback.getToolDefinition().name()))
+                .findFirst().orElseThrow();
+        ToolMetadata metadata = ((GovernedToolCallback) favorite).metadata();
+        assertTrue(metadata.requiresConfirmation());
+        assertTrue(!metadata.readOnly());
     }
 
     private List<String> names() {

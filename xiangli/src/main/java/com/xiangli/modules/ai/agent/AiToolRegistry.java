@@ -1,10 +1,14 @@
 package com.xiangli.modules.ai.agent;
 
+import com.xiangli.modules.ai.AiProperties;
+import com.xiangli.modules.ai.agent.action.AiActionToolBox;
+import com.xiangli.modules.ai.agent.action.PendingActionService;
 import com.xiangli.modules.ai.mcp.McpClientProperties;
 import com.xiangli.modules.ai.mcp.McpToolCallbackAdapter;
 import com.xiangli.modules.ai.mcp.McpToolProvider;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.method.MethodToolCallbackProvider;
 import org.springframework.stereotype.Component;
@@ -12,6 +16,7 @@ import org.springframework.stereotype.Component;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -21,14 +26,16 @@ import java.util.Set;
  * <ul>
  *   <li><b>本地优先</b>：同名时保留本地工具，MCP 侧改名为 {@code mcp_原名}；</li>
  *   <li><b>不静默覆盖</b>：改名会打 warn 日志，排查时能看出发生了什么；</li>
- *   <li><b>总量有上限</b>：最多 20 个，超出按「本地 → MCP」顺序截断并告警，
- *       防止某个 server 一次暴露上百个工具把 prompt 撑爆；</li>
+ *   <li><b>总量有上限</b>：最多 20 个，超出按「本地 → MCP」顺序截断并告警；</li>
  *   <li><b>MCP 可选过滤</b>：{@code xiangli.ai.mcp.include-tools} / {@code exclude-tools} 按 MCP
  *       声明的原始工具名过滤（重命名前）；include 非空才启用白名单，exclude 优先；两者为空保持现状；</li>
- *   <li><b>元数据封装</b>：每个回调都包成 {@link GovernedToolCallback}，本地与当前 MCP 工具默认
- *       {@code readOnly=true, requiresConfirmation=false}（确认逻辑尚未实现，将来加写工具前必须先做）。</li>
+ *   <li><b>元数据与确认</b>：每个回调包成 {@link GovernedToolCallback}；本地只读工具
+ *       {@code readOnly=true, requiresConfirmation=false}；演示写工具 {@code favoriteShop}
+ *       在 {@code xiangli.ai.actions.sample-enabled=true} 时才注册，且
+ *       {@code readOnly=false, requiresConfirmation=true}（默认关闭）。</li>
  * </ul>
- * 本地工具在第一次访问时构建一次；MCP 工具由 {@link McpToolProvider} 懒加载。
+ * 确认后的执行走 {@link #executeConfirmed}，只允许 Controller 在 PendingAction 原子领取后调用，
+ * 不经过 GovernedToolCallback，因此 agent 无法绕过确认。
  */
 @Slf4j
 @Component
@@ -40,17 +47,45 @@ public class AiToolRegistry {
     private final AiToolBox toolBox;
     private final McpToolProvider mcpToolProvider;
     private final McpClientProperties mcpProperties;
+    private final AiActionToolBox actionToolBox;
+    private final PendingActionService pendingActionService;
+    private final AiProperties aiProperties;
 
     private volatile List<ToolCallback> localCallbacks;
 
     /** 当前可用的全部工具（本地 + MCP），顺序稳定：本地在前 */
     public List<ToolCallback> toolCallbacks() {
-        List<ToolCallback> merged = new ArrayList<>();
+        return entries().stream()
+                .map(entry -> (ToolCallback) new GovernedToolCallback(
+                        entry.raw(), entry.metadata(), pendingActionService))
+                .toList();
+    }
+
+    /**
+     * 执行一个已确认的 requiresConfirmation 工具。只应由确认接口在原子领取 PendingAction 后调用。
+     */
+    public String executeConfirmed(String toolName, String args, Map<String, Object> toolContext) {
+        Entry entry = entries().stream()
+                .filter(item -> item.metadata().name().equals(toolName))
+                .findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("工具不存在或已关闭：" + toolName));
+        if (!entry.metadata().requiresConfirmation()) {
+            throw new IllegalArgumentException("该工具不需要人工确认：" + toolName);
+        }
+        ToolContext context = new ToolContext(toolContext == null ? Map.of() : toolContext);
+        return entry.raw().call(args, context);
+    }
+
+    private List<Entry> entries() {
+        List<Entry> merged = new ArrayList<>();
         Set<String> names = new HashSet<>();
         for (ToolCallback callback : local()) {
             String name = nameOf(callback);
             names.add(name);
-            merged.add(new GovernedToolCallback(callback, ToolMetadata.readOnly(name)));
+            ToolMetadata metadata = actionToolBox != null && actionToolBox.requiresConfirmation(name)
+                    ? new ToolMetadata(name, false, true)
+                    : ToolMetadata.readOnly(name);
+            merged.add(new Entry(callback, metadata));
         }
 
         for (ToolCallback callback : mcpToolProvider.toolCallbacks()) {
@@ -70,8 +105,8 @@ public class AiToolRegistry {
                 finalName = "mcp_" + name + "_" + suffix++;
             }
             names.add(finalName);
-            merged.add(new GovernedToolCallback(
-                    new McpToolCallbackAdapter(callback, finalName), ToolMetadata.readOnly(finalName)));
+            merged.add(new Entry(new McpToolCallbackAdapter(callback, finalName),
+                    ToolMetadata.readOnly(finalName)));
         }
 
         if (merged.size() > MAX_TOOLS) {
@@ -115,8 +150,13 @@ public class AiToolRegistry {
         if (current == null) {
             synchronized (this) {
                 if (localCallbacks == null) {
+                    List<Object> toolObjects = new ArrayList<>();
+                    toolObjects.add(toolBox);
+                    if (aiProperties != null && aiProperties.getActions().isSampleEnabled()) {
+                        toolObjects.add(actionToolBox);
+                    }
                     localCallbacks = List.of(MethodToolCallbackProvider.builder()
-                            .toolObjects(toolBox)
+                            .toolObjects(toolObjects.toArray())
                             .build()
                             .getToolCallbacks());
                 }
@@ -128,5 +168,8 @@ public class AiToolRegistry {
 
     private static String nameOf(ToolCallback callback) {
         return callback.getToolDefinition().name();
+    }
+
+    private record Entry(ToolCallback raw, ToolMetadata metadata) {
     }
 }

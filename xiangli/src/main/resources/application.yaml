@@ -84,7 +84,7 @@ spring:
       base-url: https://api.deepseek.com
       chat:
         options:
-          model: deepseek-chat
+          model: ${XIANGLI_AI_MODEL:deepseek-chat}
           temperature: 0.7
 mybatis-plus:
   type-aliases-package: com.xiangli.modules.user.entity,com.xiangli.modules.shop.entity,com.xiangli.modules.content.entity,com.xiangli.modules.social.entity,com.xiangli.modules.order.entity,com.xiangli.infrastructure.task
@@ -123,7 +123,42 @@ xiangli:
     base-url: https://api.deepseek.com
     # Key 只从环境变量读：优先 DEEPSEEK_API_KEY，兼容旧的 XIANGLI_AI_KEY
     api-key: "${DEEPSEEK_API_KEY:${XIANGLI_AI_KEY:}}"
-    model: deepseek-chat
+    model: ${XIANGLI_AI_MODEL:deepseek-chat}
+    # 模型能力矩阵（核对日期 2026-12-18）。legacy 名称按当前实测路由给值，yaml 可覆盖任意字段。
+    capabilities:
+      # 默认不发送 response_format；开启后要求 supportsJsonOutput=true 且 prompt 含 json 字样
+      json-object-mode: ${XIANGLI_AI_JSON_OBJECT_MODE:false}
+      # 思考模式模型走工具调用时通过 extraBody thinking.type=disabled 关闭思考
+      # （当前文档要求带 tools 时回传 reasoning_content，Spring AI 1.1.8 不回传）
+      disable-thinking-with-tools: ${XIANGLI_AI_DISABLE_THINKING_WITH_TOOLS:true}
+      # 护栏/重写/草稿/摘要等结构化调用也默认关闭思考，避免 2s 护栏预算被思考延迟拖超时
+      disable-thinking-for-structured: ${XIANGLI_AI_DISABLE_THINKING_FOR_STRUCTURED:true}
+      presets:
+        deepseek-chat:
+          supports-tools: true
+          supports-json-output: true
+          supports-reasoning: false
+          max-context-tokens: 1048576
+          max-output-tokens: 393216
+        deepseek-reasoner:
+          # 思考模式 + tools 需要回传 reasoning_content，当前适配器不支持，因此工具链路上显式降级
+          supports-tools: false
+          supports-json-output: true
+          supports-reasoning: true
+          max-context-tokens: 1048576
+          max-output-tokens: 393216
+        deepseek-flash:
+          supports-tools: true
+          supports-json-output: true
+          supports-reasoning: true
+          max-context-tokens: 1048576
+          max-output-tokens: 393216
+        deepseek-v4-pro:
+          supports-tools: true
+          supports-json-output: true
+          supports-reasoning: true
+          max-context-tokens: 1048576
+          max-output-tokens: 393216
     # 单独指定视觉模型。默认 DeepSeek 文本模型不保证支持图片输入。
     vision-model: ${XIANGLI_AI_VISION_MODEL:}
     connect-timeout-millis: 5000
@@ -139,6 +174,10 @@ xiangli:
     guard:
       enabled: ${XIANGLI_AI_GUARD_ENABLED:true}
       timeout-millis: ${XIANGLI_AI_GUARD_TIMEOUT_MILLIS:2000}
+    # 人工确认（HITL）：演示写工具默认关闭；待确认动作 Redis TTL 默认 5 分钟
+    actions:
+      sample-enabled: ${XIANGLI_AI_ACTIONS_SAMPLE_ENABLED:false}
+      pending-ttl-seconds: 300
     # 舱壁：限制同时调用模型的请求数，超出的立刻降级（不排队）
     bulkhead:
       max-concurrent: 16

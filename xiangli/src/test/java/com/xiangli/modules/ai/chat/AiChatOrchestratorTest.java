@@ -1,6 +1,8 @@
 package com.xiangli.modules.ai.chat;
 
 import com.xiangli.modules.ai.AiBulkhead;
+import com.xiangli.modules.ai.AiErrorCodes;
+import com.xiangli.modules.ai.AiException;
 import com.xiangli.modules.ai.AiProperties;
 import com.xiangli.modules.ai.AiClient;
 import com.xiangli.modules.ai.context.HistoryCompactor;
@@ -108,7 +110,7 @@ class AiChatOrchestratorTest {
     @Test
     @DisplayName("Agent 没调工具：route=SIMPLE，steps 只有模型自己的轨迹")
     void no_tool_call_is_simple() {
-        when(agentLoopFlow.run(anyList(), anyString(), anyString()))
+        when(agentLoopFlow.run(anyList(), anyString(), anyString(), any(), any(), any()))
                 .thenReturn(new FlowResult("直接回答", List.of("模型给出最终回答"), List.of(), 0));
 
         ChatReply reply = orchestrator.chat(messages(), null, null, null);
@@ -125,7 +127,7 @@ class AiChatOrchestratorTest {
         Shop shop = new Shop();
         shop.setId(1L);
         shop.setName("店A");
-        when(agentLoopFlow.run(anyList(), anyString(), anyString()))
+        when(agentLoopFlow.run(anyList(), anyString(), anyString(), any(), any(), any()))
                 .thenReturn(new FlowResult("查到店A", List.of("第 1 次工具调用：searchShop → 店A"), List.of(shop), 2));
 
         ChatReply reply = orchestrator.chat(messages(), null, null, null);
@@ -140,20 +142,20 @@ class AiChatOrchestratorTest {
     @Test
     @DisplayName("mode=plan：只留一条弃用提示，仍然走 Agent")
     void plan_mode_is_deprecated_but_does_not_break() {
-        when(agentLoopFlow.run(anyList(), anyString(), anyString()))
+        when(agentLoopFlow.run(anyList(), anyString(), anyString(), any(), any(), any()))
                 .thenReturn(new FlowResult("普通回答", List.of("模型给出最终回答"), List.of(), 0));
 
         ChatReply reply = orchestrator.chat(messages(), null, "plan", null);
 
         assertEquals(AiChatOrchestrator.DEPRECATED_PLAN_NOTE, reply.steps().get(0));
         assertEquals("SIMPLE", reply.route());
-        verify(agentLoopFlow).run(anyList(), anyString(), anyString());
+        verify(agentLoopFlow).run(anyList(), anyString(), anyString(), any(), any(), any());
     }
 
     @Test
     @DisplayName("护栏步骤与 metadata 透传，ChatReply 的 7 个字段不变")
     void guard_steps_and_metadata_are_forwarded() {
-        when(agentLoopFlow.run(anyList(), anyString(), anyString()))
+        when(agentLoopFlow.run(anyList(), anyString(), anyString(), any(), any(), any()))
                 .thenReturn(new FlowResult("降级摘要", List.of("模型给出最终回答",
                                 "护栏拦截：回答未通过事实校验，已降级为数据摘要"),
                         List.of(), 1, new com.xiangli.modules.ai.dto.AiResponseMetadata(120, 20, 140, "STOP")));
@@ -164,6 +166,21 @@ class AiChatOrchestratorTest {
         assertTrue(reply.steps().contains("护栏拦截：回答未通过事实校验，已降级为数据摘要"));
         assertEquals(140, reply.metadata().totalTokens());
         assertEquals("AGENT", reply.route());
+    }
+
+    @Test
+    @DisplayName("能力不匹配：走既有降级文案，steps 记录明确 code，不 500")
+    void capability_mismatch_uses_existing_fallback_text() {
+        when(agentLoopFlow.run(anyList(), anyString(), anyString(), any(), any(), any()))
+                .thenThrow(new AiException("当前模型不支持工具调用（deepseek-reasoner）",
+                        AiErrorCodes.CAPABILITY_TOOLS_UNSUPPORTED));
+
+        ChatReply reply = orchestrator.chat(messages(), null, null, null);
+
+        assertTrue(reply.fallback());
+        assertEquals("SIMPLE", reply.route());
+        assertTrue(reply.steps().stream().anyMatch(step -> step.contains("CAPABILITY_TOOLS_UNSUPPORTED")));
+        assertFalse(reply.reply().isBlank());
     }
 
     @org.junit.jupiter.api.AfterEach
@@ -186,7 +203,7 @@ class AiChatOrchestratorTest {
         history.addAll(latest);
         when(conversation.mergeHistory("id", "你好")).thenReturn(history);
         when(client.chat(anyString(), anyString())).thenReturn("偏好安静");
-        when(agentLoopFlow.run(anyList(), anyString(), anyString())).thenAnswer(call -> {
+        when(agentLoopFlow.run(anyList(), anyString(), anyString(), any(), any(), any())).thenAnswer(call -> {
             assertEquals(latest, call.getArgument(0));
             String system = call.getArgument(1);
             assertTrue(system.contains("system"));

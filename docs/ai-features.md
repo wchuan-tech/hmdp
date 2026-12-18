@@ -5,6 +5,7 @@
 > 场景包括**右下角助手小窗对话**、**图片理解**、**写笔记时生成草稿**、**把店铺评价汇总成优点/槽点**。
 > 走 OpenAI 兼容的 `/chat/completions` 协议，默认接 DeepSeek，换 OpenAI / 通义 / 本地
 > vLLM 只改 `base-url` 和 `model`。
+> DeepSeek 能力矩阵、缓存字段、错误码分层与人工确认规则见 [ai-deepseek.md](ai-deepseek.md)。
 >
 > **没有 Key 也能跑**：接口自动降级为规则兜底，页面不会白屏。
 > Key 只从环境变量读取（`XIANGLI_AI_KEY`），不落配置文件、不进仓库、不返回给前端。
@@ -146,8 +147,8 @@ xiangli:
   ai:
     enabled: true
     base-url: https://api.deepseek.com
-    api-key: ${XIANGLI_AI_KEY:}
-    model: deepseek-chat
+    api-key: ${DEEPSEEK_API_KEY:${XIANGLI_AI_KEY:}}
+    model: ${XIANGLI_AI_MODEL:deepseek-chat}
     connect-timeout-millis: 5000
     read-timeout-millis: 30000
     summary-cache-seconds: 21600
@@ -706,7 +707,7 @@ String content = chatClient.prompt()
 | MyBatis-Plus | 3.5.5 | **3.5.8** | 3.5.9+ 把 `IService`/`ServiceImpl` 挪到了 `mybatis-plus-spring` 包下，要改二十几个 import；3.5.8 是最后一个「包路径不变」的版本 |
 
 配置也从 `xiangli.ai.*` 多了一份 `spring.ai.openai.*`（key、base-url、model 在这里），
-两个都指向同一个环境变量：
+两个都指向同一个环境变量；改模型请用 `XIANGLI_AI_MODEL`（两处 yaml 已共用它，避免 capability 与实际请求模型不一致）：
 
 ```yaml
 spring:
@@ -715,7 +716,7 @@ spring:
       api-key: ${DEEPSEEK_API_KEY:sk-not-configured}   # 占位值只为让自动配置能启动
       base-url: https://api.deepseek.com
       chat:
-        options: { model: deepseek-chat, temperature: 0.7 }
+        options: { model: ${XIANGLI_AI_MODEL:deepseek-chat}, temperature: 0.7 }
 ```
 
 > 占位 key 不会被发出去：业务层先用 `AiProperties.usable()` 判断，没配 Key 直接走兜底。

@@ -5,6 +5,9 @@ import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 /**
  * AI 能力配置，对应 application.yaml 里的 {@code xiangli.ai.*}。
  * <p>
@@ -69,6 +72,47 @@ public class AiProperties {
     /** 输出护栏：只读已有 observation 的事实校验，不替代确定性守卫 */
     private com.xiangli.modules.ai.agent.guard.GuardConfig guard =
             new com.xiangli.modules.ai.agent.guard.GuardConfig();
+
+    /** 模型能力矩阵：按 xiangli.ai.model 选择预设，yaml 可覆盖 */
+    private Capabilities capabilities = new Capabilities();
+
+    /** 人工确认机制配置 */
+    private Actions actions = new Actions();
+
+    @Data
+    public static class Capabilities {
+        /** 按模型名的预设覆盖（未配置的字段回落到内置预设） */
+        private Map<String, Preset> presets = new LinkedHashMap<>();
+        /** 全局覆盖当前模型能力（非空时优先于预设） */
+        private Boolean supportsTools;
+        private Boolean supportsJsonOutput;
+        private Boolean supportsReasoning;
+        private Integer maxContextTokens;
+        private Integer maxOutputTokens;
+        /** 是否对结构化调用发送 response_format=json_object（DeepSeek 只支持 json_object，不支持 json_schema） */
+        private boolean jsonObjectMode = false;
+        /** 思考模式模型走工具调用时是否通过 thinking.type=disabled 关闭思考（当前 Spring AI 不回传 reasoning_content） */
+        private boolean disableThinkingWithTools = true;
+        /** 思考模式模型的护栏/重写/草稿/摘要等结构化调用是否也关闭思考（默认关闭以控制延迟和成本） */
+        private boolean disableThinkingForStructured = true;
+
+        @Data
+        public static class Preset {
+            private Boolean supportsTools;
+            private Boolean supportsJsonOutput;
+            private Boolean supportsReasoning;
+            private Integer maxContextTokens;
+            private Integer maxOutputTokens;
+        }
+    }
+
+    @Data
+    public static class Actions {
+        /** 是否注册演示写工具 favoriteShop；默认关闭 */
+        private boolean sampleEnabled = false;
+        /** 待确认动作在 Redis 中的存活时间（秒），默认 5 分钟 */
+        private int pendingTtlSeconds = 300;
+    }
 
     @Data
     public static class Context {

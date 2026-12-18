@@ -18,10 +18,11 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 给框架的 tool calling 循环加两个钩子：记录轨迹、限制次数。
+ * 给 Agent 的工具循环加两个钩子：记录轨迹、限制次数。
  * <p>
- * Spring AI 的模型实现会在 {@code executeToolCalls} 之后递归再问模型，循环本身由框架驱动；
- * 我们只装饰这一步，不接管循环：
+ * 工具循环现在由 {@code AiClient} 逐轮驱动（{@code internalToolExecutionEnabled(false)}），
+ * 每轮模型响应后调用本 manager 的 {@code executeToolCalls} 执行工具、回填消息，再进入下一轮模型调用；
+ * 本 manager 仍然只装饰工具执行这一步，不驱动模型也不保存每轮 usage：
  * <ul>
  *   <li><b>钩子 A</b>：每次工具执行后按「第 N 次工具调用：name(args) → 结果」写进 {@link AgentTrace}，
  *       同时店铺由工具自己经 ToolContext 塞进 trace（这里不碰）；</li>

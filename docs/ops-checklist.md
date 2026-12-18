@@ -23,6 +23,11 @@ SPRING_PROFILES_ACTIVE=prod java -jar xiangli-0.0.1-SNAPSHOT.jar
 | `XIANGLI_UPLOAD_DIR` | 本机绝对路径（`C:/develop/.../imgs/`） | 用默认值时会往一个生产上不存在的目录写，上传接口报错；且 nginx 静态目录访问不到 |
 | `XIANGLI_AMAP_KEY` | 空 | 高德同步接口返回「未配置 Key」，`/shop/sync` 不可用；AI 能力不受影响 |
 | `DEEPSEEK_API_KEY` | 空 | AI 全部降级为 `fallback=true` 的演示文案（页面不白屏，但没有真实回答） |
+| `XIANGLI_AI_MODEL`（可选） | `deepseek-chat` | 同时作用于 `xiangli.ai.model` 与 Spring AI 请求模型；文档当前推荐 `deepseek-flash` / `deepseek-v4-pro`（legacy 名已标退役，实测仍路由到 flash），切换前先核对 `docs/ai-deepseek.md` 的能力矩阵 |
+| `XIANGLI_AI_JSON_OBJECT_MODE`（可选） | `false` | 开启后结构化调用发送 `response_format=json_object`；要求当前能力 `supportsJsonOutput=true` 且 prompt 含 json，DeepSeek 不支持 JSON Schema |
+| `XIANGLI_AI_DISABLE_THINKING_WITH_TOOLS`（可选） | `true` | 思考模式模型（如 `deepseek-flash`）走工具时通过 `extraBody` 关闭思考；当前 Spring AI 1.1.8 不回传 `reasoning_content`，关闭它可能触发 400 |
+| `XIANGLI_AI_DISABLE_THINKING_FOR_STRUCTURED`（可选） | `true` | 护栏/重写/草稿/摘要等结构化调用在思考模型上也关闭思考，避免 2s 护栏预算被思考延迟拖超时；非工具普通对话仍可思考 |
+| `XIANGLI_AI_ACTIONS_SAMPLE_ENABLED`（可选） | `false` | 开启后注册演示写工具 `favoriteShop`（需用户确认、只写 Redis 演示数据）；生产保持关闭 |
 | `SPRING_DATASOURCE_URL` | `jdbc:mysql://127.0.0.1:3306/xiangli?...` | 连不上数据库，启动失败（Flyway 迁移也会失败） |
 | `SPRING_DATASOURCE_USERNAME` / `PASSWORD` | `root` / `root` | 生产用 root 且弱口令，等于把库交出去 |
 | `SPRING_DATA_REDIS_HOST` / `PORT` | `127.0.0.1` / `6379` | 连不上 Redis：启动失败（Redisson、Stream 消费者、缓存都依赖它） |
@@ -110,6 +115,7 @@ curl -s -H "authorization: $TOKEN" -F "file=@test.png" http://127.0.0.1:8082/upl
 - Compose 启动时，Prometheus 在容器网络内抓取应用独立管理端口 `8083` 的 `/actuator/prometheus`。
 - 本机 Prometheus 页面默认位于 `http://127.0.0.1:9090`，可用 `PROMETHEUS_PORT` 改端口；不要将管理端口或 Prometheus UI 绑定到公网地址。
 - `xiangli.ai.model.duration` 和 `xiangli.ai.model.requests` 按 `operation`、`outcome` 记录模型调用耗时与结果；`xiangli.ai.inflight`、`xiangli.ai.rejected` 记录舱壁负载和拒绝次数。
+- `xiangli.ai.tokens` 按 `type=prompt|completion|prompt_cache_hit|prompt_cache_miss|reasoning`、`model` 记录 token 用量（DeepSeek 缓存字段取不到时不计，不填 0 假数据）。
 - 裸机 `prod` 部署默认将管理端口绑定到 `127.0.0.1:8083`。若需远程抓取，请通过内网监听地址、访问控制与防火墙显式配置 `MANAGEMENT_SERVER_ADDRESS`。
 
 ## 4. 配置外置说明
@@ -121,7 +127,17 @@ curl -s -H "authorization: $TOKEN" -F "file=@test.png" http://127.0.0.1:8082/upl
 | 高德 Key 本体 | `xiangli.amap.key` | `XIANGLI_AMAP_KEY` |
 | 同步 token | `xiangli.amap.sync-token` | `XIANGLI_SYNC_TOKEN` |
 | AI Key | `xiangli.ai.api-key` | `DEEPSEEK_API_KEY` |
+| AI 模型 | `xiangli.ai.model` / `spring.ai.openai.chat.options.model` | `XIANGLI_AI_MODEL` |
+| 模型能力矩阵 | `xiangli.ai.capabilities.*`（presets/全局覆盖） | 环境变量或 yaml 覆盖；详见 [ai-deepseek.md](ai-deepseek.md) |
+| 人工确认演示工具 | `xiangli.ai.actions.sample-enabled` | `XIANGLI_AI_ACTIONS_SAMPLE_ENABLED`；默认关闭 |
 | 向量检索 | `xiangli.ai.embedding.*` | `EMBEDDING_BASE_URL` / `EMBEDDING_API_KEY` |
+
+### 4.1 AI 能力与人工确认运维要点
+
+- DeepSeek 当前模型名为 `deepseek-flash` / `deepseek-v4-pro`；`deepseek-chat` / `deepseek-reasoner` 文档标退役但实测仍路由到 flash。模型能力、缓存字段、错误码与降级规则见 [ai-deepseek.md](ai-deepseek.md)（每行标核对日期）。
+- 能力不匹配（例如 `deepseek-reasoner` 走 Agent 工具）会抛 `CAPABILITY_TOOLS_UNSUPPORTED` 并走既有降级文案，不会 500；观察 `steps` 中的 code。
+- 人工确认接口：`GET /ai/actions/{id}`（查看原样工具名/参数）、`POST /ai/actions/{id}/confirm`、`POST /ai/actions/{id}/cancel`，均要求登录且仅发起人可操作；动作 Redis key 前缀 `xiangli:ai:action:`，TTL 默认 300 秒；审计日志关键字 `AI_ACTION_AUDIT`。
+- 演示写工具 `favoriteShop` 默认关闭；开启前确认符合生产安全要求。生产不要打开 `sample-enabled`。
 
 > 原则：**代码与 yaml 里不允许出现生产路径或密钥明文**，只允许出现本地开发的默认值。
 ---

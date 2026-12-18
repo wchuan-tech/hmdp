@@ -144,6 +144,17 @@ class OutputGuardTest {
     }
 
     @Test
+    @DisplayName("重写消息只包含显式传入的文本，不携带 reasoning_content 字段")
+    void rewrite_messages_never_include_reasoning_content() {
+        List<Map<String, String>> messages = OutputGuard.rewriteMessages(definition, "问题", "回答",
+                List.of("问题"), List.of("observation"), "context");
+
+        String all = messages.toString();
+        assertFalse(all.contains("reasoning_content"));
+        assertFalse(all.contains("reasoningContent"));
+    }
+
+    @Test
     @DisplayName("重写失败/超时：返回不可用，由上层降级")
     void rewrite_failure_is_unavailable() {
         when(aiClient.chatMessagesWithMeta(org.mockito.ArgumentMatchers.anyList()))

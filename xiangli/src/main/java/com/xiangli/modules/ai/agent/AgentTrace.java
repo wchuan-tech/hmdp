@@ -9,8 +9,8 @@ import java.util.List;
 /**
  * 一次 Agent 对话的执行轨迹（请求级）。
  * <p>
- * 框架接管工具循环后，中间过程发生在 {@code ChatModel} 内部，业务层看不到每一轮，
- * 所以轨迹由 {@link TracedToolCallingManager} 在每次工具执行时写入这里，
+ * 工具循环由 {@code AiClient} 逐轮驱动，中间过程不在业务层展开；
+ * 轨迹由 {@link TracedToolCallingManager} 在每次工具执行时写入这里，
  * 再由 {@link AgentLoopFlow} 取出来组装 {@code FlowResult}。
  * <p>
  * 这个对象随 {@code ToolContext} 传递，**每个请求一个**：

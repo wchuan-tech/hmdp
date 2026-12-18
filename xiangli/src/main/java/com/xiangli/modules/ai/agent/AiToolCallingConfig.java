@@ -13,8 +13,9 @@ import org.springframework.context.annotation.Configuration;
  * 用自定义的 {@link ToolCallingManager} 覆盖框架默认实现。
  * <p>
  * Spring AI 的 {@code ToolCallingAutoConfiguration.toolCallingManager} 带
- * {@code @ConditionalOnMissingBean}，所以这里声明之后默认实现会让位，
- * {@code OpenAiChatModel} 构造时注入的就是我们这层装饰器。
+ * {@code @ConditionalOnMissingBean}，所以这里声明之后默认实现会让位；
+ * 工具循环由 {@code AiClient} 逐轮驱动并调用本 manager 执行工具（{@code internalToolExecutionEnabled(false)}），
+ * 保留轨迹/次数/超时钩子的同时让每轮 native usage 都能被 AiClient 采集。
  * <p>
  * 委托对象按默认实现的同样方式手工构建（resolver + 异常处理器 + observation），
  * 避免出现「我们的 manager 又依赖默认 manager」的循环。
@@ -33,7 +34,7 @@ public class AiToolCallingConfig {
                 .toolCallbackResolver(toolCallbackResolver)
                 .toolExecutionExceptionProcessor(toolExecutionExceptionProcessor)
                 .build();
-        log.info("工具循环由框架驱动：已注册 TracedToolCallingManager");
+        log.info("工具循环由 AiClient 驱动：已注册 TracedToolCallingManager（轨迹/次数/超时装饰）");
         return new TracedToolCallingManager(delegate);
     }
 }

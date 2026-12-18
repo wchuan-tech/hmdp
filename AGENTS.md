@@ -57,7 +57,7 @@
 - L4 已删除意图路由与 Plan-And-Execute：**不要恢复 router 包或固定前置 Planner 调用**。`route` 只是事后标签：`toolCalls > 0 ? AGENT : SIMPLE`。
 - 规则与预算单来源：`AgentDefinition`（`name / instructions / maxToolCalls / deadlineMillis`）。
   `AgentLoopFlow` 从它取规则与预算；`AiPromptFactory` 只负责动态上下文（当前店铺/检索结果），固定规则文案不要重新散落到别处。
-- 工具治理：本地工具 `readOnly=true`；`requiresConfirmation` 字段已保留但**尚未实现执行确认**——加任何写工具前必须先实现确认机制。MCP 保持默认关闭；`xiangli.ai.mcp.include-tools` / `exclude-tools` 为空时行为不变（上限 20）。
+- 工具治理：本地只读工具 `readOnly=true`；`requiresConfirmation=true` 已实现人工确认（`GovernedToolCallback` + `PendingActionService` + `/ai/actions/*`，见 4.1）——未确认绝不执行 delegate；将来新增写工具必须声明 `requiresConfirmation=true` 并通过确认机制。MCP 保持默认关闭；`xiangli.ai.mcp.include-tools` / `exclude-tools` 为空时行为不变（上限 20）。
 - 护栏是独立代码机制，不替代确定性的舱壁、超时、工具次数上限：
   - 仅在 `toolCalls > 0` 时触发；寒暄/直答不触发（省掉一次模型调用）。
   - 护栏证据 = 本轮 tool observation + 本轮预加载检索/当前店铺上下文（用户确认的 B 方案，两者都来自 DB）。
@@ -70,6 +70,18 @@
 - MCP 工具过滤匹配 MCP 声明的原始工具名（重命名前）；include 非空才启用白名单，exclude 优先级更高；两者皆空 = 保持现状。
 - 工具元数据：`ToolMetadata`（name/readOnly/requiresConfirmation）+ `GovernedToolCallback` 包装；默认 `readOnly=true`、`requiresConfirmation=false`；不得悄悄加写操作。
 - 评估模块位于测试作用域 `src/test/java/com/xiangli/evaluation`：`mvn test -Dtest=ModelEvaluationSmokeTest` 默认只跑 5 条冒烟集；全量 `dataset.jsonl` 必须显式 `-Deval.allow-full-dataset=true`；报告在 `target/eval-reports/<timestamp>/{report.json,summary.md}`。
+
+### 4.1 DeepSeek 能力与成本约定（2026-12-18 核对）
+
+- **模型名**：文档与 `GET /models` 当前返回 `deepseek-flash`、`deepseek-v4-pro`（上下文 1,048,576，最大输出 393,216，支持 Tool Calls / JSON Output / 思考模式，`deepseek-flash` 支持图像）。`deepseek-chat` / `deepseek-reasoner` 文档称已于 2026-07-24 退役，但当前 Key 实测仍可用且都路由到 `deepseek-flash`（非思考 / 思考）；预设标为 legacy，默认模型暂保持 `deepseek-chat`。详见 [docs/ai-deepseek.md](docs/ai-deepseek.md)。
+- **能力矩阵**：`agent/ModelCapabilities` + `xiangli.ai.capabilities.*`（presets + 全局覆盖）。禁止按模型名在业务分支写死能力；不支持的工具/JSON 能力必须抛带明确 code 的 `AiException`（`CAPABILITY_TOOLS_UNSUPPORTED` / `CAPABILITY_JSON_UNSUPPORTED`），由上层走既有降级文案。
+- **思考模式与工具**：当前文档：不带 tools 时可不回传 `reasoning_content`（传了也忽略）；**带 tools 时必须在后续请求回传历史所有 `reasoning_content`，否则 400**。Spring AI 1.1.8 会把 `reasoningContent` 放进 `AssistantMessage` properties，但请求回填时不序列化。因此 `deepseek-reasoner` 预设 `supportsTools=false`（工具链路明确降级）；`deepseek-flash` / `deepseek-v4-pro` 配 `supportsTools=true`，工具调用通过 `extraBody {"thinking":{"type":"disabled"}}` 关闭思考（`xiangli.ai.capabilities.disable-thinking-with-tools` 可关）；护栏/重写/草稿/摘要等结构化调用默认也关闭思考（`disable-thinking-for-structured`，默认 true，避免 2s 护栏预算被思考拖超时），非工具普通对话仍可思考。任何路径都不得把 `reasoning_content` 文本写入记忆、历史消息、护栏重写消息或对用户返回（单测 `ReasoningContentIsolationTest`）。
+- **strict**：Tool Calls 的 `strict` 是 Beta，需要 `base_url .../beta` 且所有 function 设 `strict:true`；当前 base-url 不带 `/beta`，不得假设/依赖 strict。
+- **JSON Output**：DeepSeek 只支持 `response_format={"type":"json_object"}`，不支持 json_schema；prompt 必须含 `json` 字样；非 JSON 输出可能被替换为空白。默认沿用 `.entity(Class)`（`xiangli.ai.capabilities.json-object-mode=false`）；开启时要求 `supportsJsonOutput=true`。
+- **上下文缓存**：前缀完整命中才计缓存；system 静态规则（`AgentDefinition.instructions`）必须在前且不含时间戳/随机数/请求计数，动态上下文和摘要放末尾。usage 的 `prompt_cache_hit_tokens` / `prompt_cache_miss_tokens` 映射到 `AiResponseMetadata.promptCacheHitTokens/promptCacheMissTokens`（Spring AI native usage 通过 `cached_tokens` 推导），`reasoning_tokens` 映射到 `reasoningTokens`；拿不到保持 null。多轮工具调用由 `AiClient` 自己驱动（`internalToolExecutionEnabled(false)`，每轮保留 native usage 并聚合），任一轮缺某成本字段则对应聚合字段保守为 null。指标 `xiangli.ai.tokens{type=prompt|completion|prompt_cache_hit|prompt_cache_miss|reasoning,model=...}`。
+- **错误码分层**：400/401/402/413/422 为配置或请求错误（不重试）；408/429/5xx 可降级/可重试；`AiException` code 为 `HTTP_400/401/402/408/413/422/429/5XX`，分类器 `AiErrorCodes`。当前不新增自动重试循环，由既有降级路径兜底。
+- **人工确认（HITL）**：`xiangli.ai.actions.sample-enabled` 默认 false；开启才注册演示写工具 `favoriteShop`（只写 Redis 演示数据，不改业务库）。`GovernedToolCallback` 遇到 `requiresConfirmation=true` 只创建 `PendingAction`（Redis TTL 5 分钟）并返回“需要用户确认 + 原始工具名/参数 + 动作 ID”，绝不执行 delegate；只有登录且是发起人调用 `POST /ai/actions/{id}/confirm` 经 Lua 原子领取后，才通过 `AiToolRegistry.executeConfirmed` 执行一次；`/cancel` 只取消；`GET /ai/actions/{id}` 只读展示原样工具名/参数。他人、过期、已处理返回明确失败且不改状态；执行/取消写审计日志 `AI_ACTION_AUDIT`。agent 没有确认工具，不能自动确认。
+- **日常排查顺序**：先看 `steps`（护栏/待确认/降级 code），再看 `metadata` 的 token 与缓存字段，最后对照 [docs/ai-deepseek.md](docs/ai-deepseek.md) 的“未测/限制”。
 
 ## 5. 本地 RAG / 向量检索要点
 
@@ -108,12 +120,18 @@ Invoke-WebRequest 'http://127.0.0.1:8082/ai/chat' -Method Post -ContentType 'app
 ## 7. 本次起新增的护栏/治理相关文件（后续改动入口）
 
 - `src/main/java/com/xiangli/modules/ai/agent/AgentDefinition.java`
+- `src/main/java/com/xiangli/modules/ai/agent/ModelCapabilities.java`（能力矩阵）
+- `src/main/java/com/xiangli/modules/ai/AiErrorCodes.java`（错误码分层）
 - `src/main/java/com/xiangli/modules/ai/agent/guard/OutputGuard.java`
 - `src/main/java/com/xiangli/modules/ai/agent/guard/GuardVerdict.java`
 - `src/main/java/com/xiangli/modules/ai/agent/ToolMetadata.java`
 - `src/main/java/com/xiangli/modules/ai/agent/GovernedToolCallback.java`
-- 配置：`xiangli.ai.guard.enabled / timeout-millis`、`xiangli.ai.mcp.include-tools / exclude-tools`
-- 测试：`OutputGuardTest`、`AgentLoopFlowTest`、`AiToolRegistryTest`、`AiChatOrchestratorTest`
+- `src/main/java/com/xiangli/modules/ai/agent/action/PendingAction.java`
+- `src/main/java/com/xiangli/modules/ai/agent/action/PendingActionService.java`
+- `src/main/java/com/xiangli/modules/ai/agent/action/AiActionToolBox.java`（演示写工具，默认关闭）
+- 配置：`xiangli.ai.guard.enabled / timeout-millis`、`xiangli.ai.mcp.include-tools / exclude-tools`、`xiangli.ai.capabilities.*`、`xiangli.ai.actions.sample-enabled / pending-ttl-seconds`、`XIANGLI_AI_MODEL`
+- 测试：`OutputGuardTest`、`AgentLoopFlowTest`、`AiToolRegistryTest`、`AiChatOrchestratorTest`、`ModelCapabilitiesTest`、`AiErrorCodesTest`、`ReasoningContentIsolationTest`、`PendingActionServiceTest`、`GovernedToolCallbackTest`、`PromptCachePrefixTest`
+- 文档：`docs/ai-deepseek.md`、`docs/ops-checklist.md`
 
 ## 8. 汇报模板（每次交付）
 

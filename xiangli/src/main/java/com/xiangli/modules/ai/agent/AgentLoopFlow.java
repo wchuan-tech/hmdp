@@ -2,8 +2,10 @@ package com.xiangli.modules.ai.agent;
 
 import cn.hutool.core.util.StrUtil;
 import com.xiangli.modules.ai.AiClient;
+import com.xiangli.modules.ai.AiErrorCodes;
 import com.xiangli.modules.ai.AiException;
 import com.xiangli.modules.ai.AiProperties;
+import com.xiangli.modules.ai.agent.action.AiActionToolBox;
 import com.xiangli.modules.ai.agent.guard.GuardVerdict;
 import com.xiangli.modules.ai.agent.guard.OutputGuard;
 import com.xiangli.modules.ai.dto.AiResponseMetadata;
@@ -23,10 +25,12 @@ import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
- * 单 Agent 循环（框架 tool calling 驱动）。
+ * 单 Agent 循环（AiClient 驱动工具循环）。
  * <p>
  * 执行体仍然是：拼消息、发起一次带工具的调用、取最终回答、组装结果；
- * 「模型要求调工具 → 执行 → 回填 → 再问」由 Spring AI 的 {@code ChatModel} 自己递归完成。
+ * 「模型要求调工具 → 执行 → 回填 → 再问」由 {@link AiClient} 逐轮驱动，工具执行仍交给
+ * {@link TracedToolCallingManager} 负责轨迹与次数/超时控制。这样每轮模型调用的 native usage
+ * 都能在 AiClient 里保留并聚合，不再被 Spring AI 内置循环的 usage 累加丢掉缓存/推理明细。
  * <p>
  * L4 之后的补充：
  * <ul>
@@ -53,6 +57,7 @@ public class AgentLoopFlow {
                     Pattern.CASE_INSENSITIVE));
 
     private final AiClient aiClient;
+    private final AiProperties properties;
     private final AgentDefinition definition;
     private final OutputGuard outputGuard;
     private final Supplier<List<ToolCallback>> callbacksSupplier;
@@ -73,6 +78,7 @@ public class AgentLoopFlow {
     private AgentLoopFlow(AiClient aiClient, AiProperties properties, AgentDefinition definition,
                           OutputGuard outputGuard, Supplier<List<ToolCallback>> callbacksSupplier) {
         this.aiClient = aiClient;
+        this.properties = properties;
         this.definition = definition;
         this.outputGuard = outputGuard;
         this.callbacksSupplier = callbacksSupplier;
@@ -102,6 +108,26 @@ public class AgentLoopFlow {
      * @param retrievalContext 本轮预加载的检索/当前店铺动态上下文（护栏证据的一部分，可为 null）
      */
     public FlowResult run(List<ChatMessage> history, String context, String retrievalContext, List<Media> media) {
+        return run(history, context, retrievalContext, media, null, null);
+    }
+
+    /**
+     * 跑一次 Agent 对话。
+     *
+     * @param history         已清洗的对话历史（最后一条是用户问题）
+     * @param context         已包含 Agent 规则、检索背景和可选摘要的完整系统消息
+     * @param retrievalContext 本轮预加载的检索/当前店铺动态上下文（护栏证据的一部分，可为 null）
+     * @param userId          登录用户 id；人工确认动作需要，匿名为 null
+     * @param conversationId  会话 id（用于 PendingAction 记录）
+     */
+    public FlowResult run(List<ChatMessage> history, String context, String retrievalContext, List<Media> media,
+                          Long userId, String conversationId) {
+        String effectiveModel = media != null && !media.isEmpty() && StrUtil.isNotBlank(properties.getVisionModel())
+                ? properties.getVisionModel() : properties.getModel();
+        if (!ModelCapabilities.resolve(properties, effectiveModel).supportsTools()) {
+            throw new AiException("当前模型不支持工具调用（" + effectiveModel + "）",
+                    AiErrorCodes.CAPABILITY_TOOLS_UNSUPPORTED);
+        }
         int maxToolCalls = Math.max(1, definition.maxToolCalls());
         long budget = definition.deadlineMillis() > 0 ? definition.deadlineMillis() : 25_000L;
         AgentTrace trace = new AgentTrace(maxToolCalls, System.currentTimeMillis() + budget);
@@ -113,6 +139,12 @@ public class AgentLoopFlow {
         Map<String, Object> toolContext = new HashMap<>();
         toolContext.put(AgentTrace.KEY, trace);
         toolContext.put(AiToolBox.SHOPS_KEY, trace.shops());
+        if (userId != null) {
+            toolContext.put(AiActionToolBox.USER_ID_KEY, userId);
+        }
+        if (conversationId != null) {
+            toolContext.put(AiActionToolBox.CONVERSATION_ID_KEY, conversationId);
+        }
 
         List<Map<String, String>> payload = buildPayload(history, context);
         ChatResponse response;
@@ -128,7 +160,9 @@ public class AgentLoopFlow {
             // 上限/超时不是「没查到」：已经查到的结果要交给用户，不能整段丢掉
             log.warn("工具预算耗尽（{}），改用已查到的数据回答", e.getCode());
             trace.addNote("工具预算耗尽，用已查到的数据兜底");
-            return new FlowResult(trace.partialAnswer(reason), trace.steps(), trace.shops(), trace.toolCalls());
+            // 已经发生的主调用也要计入成本：AiClient 在每轮把累计用量写进 ToolContext
+            return new FlowResult(trace.partialAnswer(reason), trace.steps(), trace.shops(), trace.toolCalls(),
+                    partialUsage(toolContext));
         }
 
         String text = response == null || response.getResult() == null
@@ -195,7 +229,12 @@ public class AgentLoopFlow {
         }
     }
 
-    /** 主调用 metadata 的 finishReason 保持不变；护栏/重写的 token 合并进三个 token 字段（字段不变） */
+    /**
+     * 主调用 metadata 的 finishReason 保持不变；护栏/重写的 token 合并进现有字段。
+     * <p>
+     * prompt/completion/total 沿用原来的相加语义；缓存命中/未命中与 reasoning 只有在主调用与所有护栏/重写调用
+     * 都拿到时才相加，否则保持 null，避免把部分调用的值当成本次请求的完整成本。
+     */
     private static AiResponseMetadata mergeMetadata(AiResponseMetadata main, List<AiResponseMetadata> extras) {
         if (extras == null || extras.isEmpty()) {
             return main;
@@ -203,13 +242,19 @@ public class AgentLoopFlow {
         Integer prompt = main == null ? null : main.promptTokens();
         Integer completion = main == null ? null : main.completionTokens();
         Integer total = main == null ? null : main.totalTokens();
+        Integer cacheHit = main == null ? null : main.promptCacheHitTokens();
+        Integer cacheMiss = main == null ? null : main.promptCacheMissTokens();
+        Integer reasoning = main == null ? null : main.reasoningTokens();
         for (AiResponseMetadata extra : extras) {
             prompt = add(prompt, extra.promptTokens());
             completion = add(completion, extra.completionTokens());
             total = add(total, extra.totalTokens());
+            cacheHit = addOptional(cacheHit, extra.promptCacheHitTokens());
+            cacheMiss = addOptional(cacheMiss, extra.promptCacheMissTokens());
+            reasoning = addOptional(reasoning, extra.reasoningTokens());
         }
         return new AiResponseMetadata(prompt, completion, total,
-                main == null ? null : main.finishReason());
+                main == null ? null : main.finishReason(), cacheHit, cacheMiss, reasoning);
     }
 
     private static Integer add(Integer a, Integer b) {
@@ -217,6 +262,23 @@ public class AgentLoopFlow {
             return null;
         }
         return (a == null ? 0 : a) + (b == null ? 0 : b);
+    }
+
+    /** 可选成本字段：任一参与调用缺失就返回 null，不拿部分值冒充全量 */
+    private static Integer addOptional(Integer a, Integer b) {
+        if (a == null || b == null) {
+            return null;
+        }
+        return a + b;
+    }
+
+    /** 预算兜底时取 AiClient 逐轮写入 ToolContext 的主调用累计用量；没有则 null */
+    private static AiResponseMetadata partialUsage(Map<String, Object> toolContext) {
+        Object value = toolContext == null ? null : toolContext.get(AiClient.PARTIAL_USAGE_KEY);
+        if (value instanceof AiClient.PartialUsage holder) {
+            return holder.get();
+        }
+        return value instanceof AiResponseMetadata metadata ? metadata : null;
     }
 
     private static boolean hasInjectionPattern(List<ChatMessage> history) {

@@ -3,9 +3,10 @@ package com.xiangli.modules.ai.agent;
 /**
  * 工具治理元数据。
  * <p>
- * {@code readOnly} 默认 true：本地工具全部只读，MCP 工具也按只读对待；将来加写工具时
- * 必须显式声明 {@code readOnly=false} 并先实现 {@code requiresConfirmation} 的确认流程。
- * 当前只做元数据封装与暴露，**不执行确认逻辑**。
+ * 当前已实现确认拦截：{@code requiresConfirmation=true} 的工具由 {@link GovernedToolCallback} 只创建
+ * {@link com.xiangli.modules.ai.agent.action.PendingAction}，必须经登录用户调用确认接口后才由
+ * {@code AiToolRegistry.executeConfirmed} 执行。MCP 工具当前仍按只读默认处理（MCP 默认关闭）；
+ * 启用 MCP 前需单独评估外部工具的写权限与确认策略。
  *
  * @param name                 工具对外名称（本地名或 MCP 重命名后的名字）
  * @param readOnly             是否只读

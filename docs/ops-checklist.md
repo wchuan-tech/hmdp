@@ -28,6 +28,10 @@ SPRING_PROFILES_ACTIVE=prod java -jar xiangli-0.0.1-SNAPSHOT.jar
 | `XIANGLI_AI_DISABLE_THINKING_WITH_TOOLS`（可选） | `true` | 思考模式模型（如 `deepseek-flash`）走工具时通过 `extraBody` 关闭思考；当前 Spring AI 1.1.8 不回传 `reasoning_content`，关闭它可能触发 400 |
 | `XIANGLI_AI_DISABLE_THINKING_FOR_STRUCTURED`（可选） | `true` | 护栏/重写/草稿/摘要等结构化调用在思考模型上也关闭思考，避免 2s 护栏预算被思考延迟拖超时；非工具普通对话仍可思考 |
 | `XIANGLI_AI_ACTIONS_SAMPLE_ENABLED`（可选） | `false` | 开启后注册演示写工具 `favoriteShop`（需用户确认、只写 Redis 演示数据）；生产保持关闭 |
+| `XIANGLI_AI_ACTIONS_PENDING_TTL_SECONDS`（可选） | `300` | 待确认动作有效期；过期后未确认需重新发起 |
+| `XIANGLI_AI_ACTIONS_CLAIM_LEASE_SECONDS`（可选） | `60` | 确认后“执行中”租约；租约过期但未写回终态时返回“状态未知”，不自动重领 |
+| `XIANGLI_AI_ACTIONS_DONE_TTL_SECONDS`（可选） | `86400` | executed/failed/cancelled 终态标记保留时间；独立于 pending TTL，过期后再次 confirm 才退化为“不存在或已过期” |
+| `XIANGLI_AI_READ_TIMEOUT_MILLIS`（可选） | `20000` | ChatClient 实际读超时（由 `AiHttpClientConfig` 绑定）；与 `spring.ai.retry.max-attempts=1` 一起保证 `1×(20s+0)+connect 5s ≤ 25s` Agent 预算 |
 | `SPRING_DATASOURCE_URL` | `jdbc:mysql://127.0.0.1:3306/xiangli?...` | 连不上数据库，启动失败（Flyway 迁移也会失败） |
 | `SPRING_DATASOURCE_USERNAME` / `PASSWORD` | `root` / `root` | 生产用 root 且弱口令，等于把库交出去 |
 | `SPRING_DATA_REDIS_HOST` / `PORT` | `127.0.0.1` / `6379` | 连不上 Redis：启动失败（Redisson、Stream 消费者、缓存都依赖它） |
@@ -130,13 +134,21 @@ curl -s -H "authorization: $TOKEN" -F "file=@test.png" http://127.0.0.1:8082/upl
 | AI 模型 | `xiangli.ai.model` / `spring.ai.openai.chat.options.model` | `XIANGLI_AI_MODEL` |
 | 模型能力矩阵 | `xiangli.ai.capabilities.*`（presets/全局覆盖） | 环境变量或 yaml 覆盖；详见 [ai-deepseek.md](ai-deepseek.md) |
 | 人工确认演示工具 | `xiangli.ai.actions.sample-enabled` | `XIANGLI_AI_ACTIONS_SAMPLE_ENABLED`；默认关闭 |
+| HITL 状态 TTL | `xiangli.ai.actions.pending-ttl-seconds / claim-lease-seconds / done-ttl-seconds` | 对应 `XIANGLI_AI_ACTIONS_*` 环境变量；默认 300/60/86400 |
+| AI HTTP 超时 | `xiangli.ai.connect-timeout-millis / read-timeout-millis` | `XIANGLI_AI_CONNECT_TIMEOUT_MILLIS` / `XIANGLI_AI_READ_TIMEOUT_MILLIS` |
+| Spring AI 重试 | `spring.ai.retry.max-attempts / backoff.*` | 默认 `max-attempts=1`，失败直接降级；如调大必须重新算预算（见 ai-deepseek.md §4.1） |
+| MCP 可信只读名单 | `xiangli.ai.mcp.trusted-readonly-tools` | 默认空（fail-closed）；只列确认无写副作用的原始工具名 |
 | 向量检索 | `xiangli.ai.embedding.*` | `EMBEDDING_BASE_URL` / `EMBEDDING_API_KEY` |
 
 ### 4.1 AI 能力与人工确认运维要点
 
 - DeepSeek 当前模型名为 `deepseek-flash` / `deepseek-v4-pro`；`deepseek-chat` / `deepseek-reasoner` 文档标退役但实测仍路由到 flash。模型能力、缓存字段、错误码与降级规则见 [ai-deepseek.md](ai-deepseek.md)（每行标核对日期）。
 - 能力不匹配（例如 `deepseek-reasoner` 走 Agent 工具）会抛 `CAPABILITY_TOOLS_UNSUPPORTED` 并走既有降级文案，不会 500；观察 `steps` 中的 code。
-- 人工确认接口：`GET /ai/actions/{id}`（查看原样工具名/参数）、`POST /ai/actions/{id}/confirm`、`POST /ai/actions/{id}/cancel`，均要求登录且仅发起人可操作；动作 Redis key 前缀 `xiangli:ai:action:`，TTL 默认 300 秒；审计日志关键字 `AI_ACTION_AUDIT`。
+- **重试/超时**：`spring.ai.retry.max-attempts=1`（失败不重试）覆盖 chat/structured/tools；读超时 20s/建连 5s 由 `AiHttpClientConfig` 生效，最坏 `1×(20s+0)+5s ≤ 25s`。代价是单次 408/429/5xx 直接降级、没有自动重试；调大 `max-attempts` 前必须重新核对预算。
+- **MCP**：默认关闭；启用后 MCP 工具默认 `readOnly=false, requiresConfirmation=true`，必须用户确认才执行；只有 `trusted-readonly-tools` 命中的原始工具名按只读直接执行。trusted 名单等于信任声明，启用前逐个核对，不要整体信任未知外部 server。
+- 人工确认接口：`GET /ai/actions/{id}`（查看原样工具名/参数与状态）、`POST /ai/actions/{id}/confirm`、`POST /ai/actions/{id}/cancel`，均要求登录且仅发起人可操作。Redis 键：`xiangli:ai:action:{id}`（pending，默认 300s）、`...:claim:{id}`（执行中租约 60s）、`...:started:{id}`（状态未知识别，86400s）、`...:done:{id}`（executed/failed/cancelled，独立 86400s）；审计日志关键字 `AI_ACTION_AUDIT`。
+- HITL 状态：pending → 处理中（claim 租约）→ executed / failed；取消只在 pending 阶段允许。**失败不会自动重试，租约过期也不会自动重领**；用户需重新发起新动作。`failed`/`cancelled`/`executed` 在 done TTL（24h）内可区分，超过后退化为“不存在或已过期”。
+- Redis 异常：`/ai/actions/*` 返回 `Result.fail("系统繁忙，请稍后重试")`（HTTP 200 的 success=false）；chat 工具路径创建 pending 失败返回“确认服务暂不可用，未执行”。Redis 故障不会假装成功，也不会改状态。
 - 演示写工具 `favoriteShop` 默认关闭；开启前确认符合生产安全要求。生产不要打开 `sample-enabled`。
 
 > 原则：**代码与 yaml 里不允许出现生产路径或密钥明文**，只允许出现本地开发的默认值。

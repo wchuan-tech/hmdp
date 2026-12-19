@@ -32,7 +32,9 @@ import java.util.Set;
  *   <li><b>元数据与确认</b>：每个回调包成 {@link GovernedToolCallback}；本地只读工具
  *       {@code readOnly=true, requiresConfirmation=false}；演示写工具 {@code favoriteShop}
  *       在 {@code xiangli.ai.actions.sample-enabled=true} 时才注册，且
- *       {@code readOnly=false, requiresConfirmation=true}（默认关闭）。</li>
+ *       {@code readOnly=false, requiresConfirmation=true}（默认关闭）；MCP 工具默认 fail-closed
+ *       （{@code readOnly=false, requiresConfirmation=true}），仅 {@code xiangli.ai.mcp.trusted-readonly-tools}
+ *       命中的原始工具名才按只读放行（默认空名单 = 全部需要确认）。</li>
  * </ul>
  * 确认后的执行走 {@link #executeConfirmed}，只允许 Controller 在 PendingAction 原子领取后调用，
  * 不经过 GovernedToolCallback，因此 agent 无法绕过确认。
@@ -105,8 +107,10 @@ public class AiToolRegistry {
                 finalName = "mcp_" + name + "_" + suffix++;
             }
             names.add(finalName);
-            merged.add(new Entry(new McpToolCallbackAdapter(callback, finalName),
-                    ToolMetadata.readOnly(finalName)));
+            ToolMetadata metadata = mcpTrustedReadonly(name)
+                    ? ToolMetadata.readOnly(finalName)
+                    : new ToolMetadata(finalName, false, true);
+            merged.add(new Entry(new McpToolCallbackAdapter(callback, finalName), metadata));
         }
 
         if (merged.size() > MAX_TOOLS) {
@@ -130,6 +134,12 @@ public class AiToolRegistry {
         }
         List<String> include = normalized(mcpProperties.getIncludeTools());
         return include.isEmpty() || include.contains(name);
+    }
+
+    /** 可信只读名单：按 MCP 原始工具名精确匹配（去首尾空白）；默认空 = 全部需要确认 */
+    private boolean mcpTrustedReadonly(String originalName) {
+        return mcpProperties != null
+                && normalized(mcpProperties.getTrustedReadonlyTools()).contains(originalName);
     }
 
     private static List<String> normalized(List<String> values) {

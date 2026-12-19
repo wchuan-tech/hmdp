@@ -139,6 +139,7 @@ public class AiController {
      * 查询待确认动作详情（只读，仅发起人可见）。
      * <p>
      * 返回原样的工具名与参数，供确认弹窗展示；不会执行任何工具。
+     * pending 时 data.status=pending；处理中/已处理/已失败/已取消/过期通过 success=false + 明确文案区分。
      */
     @GetMapping("/actions/{id}")
     public Result actionDetail(@PathVariable("id") String id, HttpServletResponse response) {
@@ -149,7 +150,13 @@ public class AiController {
         if (!validActionId(id)) {
             return Result.fail("动作 id 格式错误");
         }
-        PendingActionService.ActionResult view = pendingActionService.view(id, userId);
+        PendingActionService.ActionResult view;
+        try {
+            view = pendingActionService.view(id, userId);
+        } catch (RuntimeException e) {
+            log.warn("查询待确认动作失败：actionId={}, error={}", id, e.getClass().getSimpleName());
+            return Result.fail("系统繁忙，请稍后重试");
+        }
         if (!view.success()) {
             return Result.fail(view.message());
         }
@@ -160,12 +167,13 @@ public class AiController {
         data.put("args", action.args());
         data.put("createdAt", action.createdAt());
         data.put("expiresAt", action.expiresAt());
+        data.put("status", view.status() == null ? "pending" : view.status());
         return Result.ok(data);
     }
 
     /**
-     * 确认并执行一个待确认动作。仅发起人可确认；原子领取保证只执行一次；
-     * agent 没有任何自动确认工具，只能由登录用户通过本接口触发。
+     * 确认并执行一个待确认动作。仅发起人可确认；claim 原子领取保证最多进入执行一次；
+     * 执行成功写 executed，执行异常写 failed（不自动重试）；agent 没有自动确认工具。
      */
     @PostMapping("/actions/{id}/confirm")
     public Result confirmAction(@PathVariable("id") String id, HttpServletResponse response) {
@@ -176,7 +184,13 @@ public class AiController {
         if (!validActionId(id)) {
             return Result.fail("动作 id 格式错误");
         }
-        PendingActionService.ActionResult claimed = pendingActionService.claim(id, userId);
+        PendingActionService.ActionResult claimed;
+        try {
+            claimed = pendingActionService.claim(id, userId);
+        } catch (RuntimeException e) {
+            log.warn("领取待确认动作失败：actionId={}, error={}", id, e.getClass().getSimpleName());
+            return Result.fail("系统繁忙，请稍后重试");
+        }
         if (!claimed.success()) {
             return Result.fail(claimed.message());
         }
@@ -189,22 +203,43 @@ public class AiController {
         toolContext.put(AiToolBox.SHOPS_KEY, new ArrayList<>());
         try {
             String result = aiToolRegistry.executeConfirmed(action.toolName(), action.args(), toolContext);
+            PendingActionService.ActionResult finalized;
+            try {
+                finalized = pendingActionService.markExecuted(id, action);
+            } catch (RuntimeException e) {
+                log.warn("待确认动作状态写回失败：actionId={}, tool={}, error={}",
+                        id, action.toolName(), e.getClass().getSimpleName());
+                finalized = null;
+            }
+            if (finalized == null || !finalized.success()) {
+                pendingActionService.audit(userId, action, "执行成功但状态记录失败");
+                log.warn("待确认动作已执行但状态写回失败：actionId={}, tool={}", id, action.toolName());
+                return Result.fail("操作已执行，但状态记录失败，请勿重复操作");
+            }
             pendingActionService.audit(userId, action, result);
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("actionId", action.id());
             data.put("toolName", action.toolName());
             data.put("args", action.args());
             data.put("result", result);
+            data.put("status", "executed");
             return Result.ok(data);
         } catch (Exception e) {
+            String reason = shortReason(e);
+            try {
+                pendingActionService.markFailed(id, action, reason);
+            } catch (RuntimeException markError) {
+                log.warn("待确认动作失败状态写回失败：actionId={}, tool={}, error={}",
+                        id, action.toolName(), markError.getClass().getSimpleName());
+            }
+            pendingActionService.audit(userId, action, "执行失败：" + reason);
             log.warn("AI 待确认动作执行失败：actionId={}, tool={}, error={}",
-                    action.id(), action.toolName(), e.getMessage());
-            pendingActionService.audit(userId, action, "执行失败：" + e.getMessage());
-            return Result.fail("操作执行失败，请稍后重试");
+                    action.id(), action.toolName(), e.getClass().getSimpleName());
+            return Result.fail("操作执行失败，请重新发起新动作");
         }
     }
 
-    /** 取消一个待确认动作；取消后不能确认，重复操作返回明确失败原因 */
+    /** 取消一个待确认动作；仅 pending 阶段可取消，取消后不能确认，重复操作返回明确失败原因 */
     @PostMapping("/actions/{id}/cancel")
     public Result cancelAction(@PathVariable("id") String id, HttpServletResponse response) {
         Long userId = requireUserId(response);
@@ -214,7 +249,13 @@ public class AiController {
         if (!validActionId(id)) {
             return Result.fail("动作 id 格式错误");
         }
-        PendingActionService.ActionResult cancelled = pendingActionService.cancel(id, userId);
+        PendingActionService.ActionResult cancelled;
+        try {
+            cancelled = pendingActionService.cancel(id, userId);
+        } catch (RuntimeException e) {
+            log.warn("取消待确认动作失败：actionId={}, error={}", id, e.getClass().getSimpleName());
+            return Result.fail("系统繁忙，请稍后重试");
+        }
         if (!cancelled.success()) {
             return Result.fail(cancelled.message());
         }
@@ -226,6 +267,15 @@ public class AiController {
         data.put("args", action.args());
         data.put("status", "cancelled");
         return Result.ok(data);
+    }
+
+    /** 失败原因只保留类名 + 截断后的消息，避免把完整参数/长响应写进状态与日志 */
+    private static String shortReason(Exception e) {
+        String message = e.getMessage() == null ? "" : e.getMessage().replaceAll("\\s+", " ").trim();
+        if (message.length() > 160) {
+            message = message.substring(0, 160);
+        }
+        return e.getClass().getSimpleName() + (message.isEmpty() ? "" : "：" + message);
     }
 
     private static Long requireUserId(HttpServletResponse response) {

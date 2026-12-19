@@ -45,6 +45,14 @@ public class McpClientProperties {
     /** 不暴露这些 MCP 工具（匹配 MCP 声明的原始工具名，重命名前） */
     private List<String> excludeTools = new ArrayList<>();
 
+    /**
+     * 可信只读 MCP 工具（按 MCP 声明的原始工具名匹配，重命名前）。
+     * <p>
+     * 默认空 = 所有 MCP 工具都按 fail-closed 处理，需要用户确认后才执行；
+     * 只有确认不会产生写副作用的工具才应加入本名单。
+     */
+    private List<String> trustedReadonlyTools = new ArrayList<>();
+
     /** 单次请求超时（秒），默认 5 秒，避免一次工具调用拖死整个对话 */
     private int requestTimeoutSeconds = 5;
 

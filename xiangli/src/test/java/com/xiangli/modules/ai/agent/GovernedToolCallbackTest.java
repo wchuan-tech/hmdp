@@ -3,6 +3,7 @@ package com.xiangli.modules.ai.agent;
 import com.xiangli.modules.ai.agent.action.AiActionToolBox;
 import com.xiangli.modules.ai.agent.action.PendingAction;
 import com.xiangli.modules.ai.agent.action.PendingActionService;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.ToolCallback;
@@ -12,6 +13,8 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -45,6 +48,27 @@ class GovernedToolCallbackTest {
         assertTrue(result.contains("{\"shopId\":9}"));
         assertTrue(result.contains("act-1"));
         assertTrue(trace.steps().stream().anyMatch(step -> step.contains("待确认操作") && step.contains("favoriteShop")));
+    }
+
+    @Test
+    @DisplayName("确认服务不可用：返回安全文案，不执行 delegate，不抛异常")
+    void pending_store_unavailable_returns_safe_message() {
+        ToolCallback delegate = mock(ToolCallback.class);
+        PendingActionService pending = mock(PendingActionService.class);
+        when(pending.create(anyLong(), any(), anyString(), anyString()))
+                .thenThrow(new PendingActionService.PendingActionUnavailableException());
+        GovernedToolCallback callback = new GovernedToolCallback(delegate,
+                new ToolMetadata("favoriteShop", false, true), pending);
+        Map<String, Object> context = new HashMap<>();
+        context.put(AiActionToolBox.USER_ID_KEY, 1L);
+        context.put(AiActionToolBox.CONVERSATION_ID_KEY, "conv-1");
+
+        String result = callback.call("{\"shopId\":9}", new ToolContext(context));
+
+        assertTrue(result.contains("确认服务暂不可用"));
+        verify(delegate, never()).call(anyString());
+        verify(delegate, never()).call(anyString(), any(ToolContext.class));
+        verify(pending).create(anyLong(), any(), anyString(), anyString());
     }
 
     @Test

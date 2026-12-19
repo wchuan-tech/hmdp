@@ -70,6 +70,15 @@ spring:
     default-property-inclusion: non_null
   # Spring AI：底层仍是 OpenAI 兼容协议，这里指向 DeepSeek
   ai:
+    # 关闭 Spring AI 隐藏重试：失败直接走既有降级，避免 10 次退避重试占满 Tomcat 线程/舱壁。
+    # 默认值来自 spring-ai-autoconfigure-retry 1.1.8：max-attempts=10、initial=2s、multiplier=5、max-interval 无上限。
+    # 预算：maxAttempts × (readTimeout + backoff) = 1 × (20s + 0) = 20s；加 connect 5s ≤ agentTimeoutMillis 25s。
+    retry:
+      max-attempts: 1
+      backoff:
+        initial-interval: 500ms
+        multiplier: 2
+        max-interval: 2s
 
     mcp:
       client:
@@ -161,9 +170,10 @@ xiangli:
           max-output-tokens: 393216
     # 单独指定视觉模型。默认 DeepSeek 文本模型不保证支持图片输入。
     vision-model: ${XIANGLI_AI_VISION_MODEL:}
-    connect-timeout-millis: 5000
-    # 大模型首字节可能很慢，读超时给足
-    read-timeout-millis: 30000
+    connect-timeout-millis: ${XIANGLI_AI_CONNECT_TIMEOUT_MILLIS:5000}
+    # ChatClient 实际读超时：由 AiHttpClientConfig 绑定到 Spring AI RestClient；
+    # 长回答基线实测 3.1s/609 字，20s 留足余量；若未来长回答实测 >15s 再评估是否放宽
+    read-timeout-millis: ${XIANGLI_AI_READ_TIMEOUT_MILLIS:20000}
     summary-cache-seconds: 21600
     comment-limit: 30
     comment-max-chars: 120
@@ -174,10 +184,12 @@ xiangli:
     guard:
       enabled: ${XIANGLI_AI_GUARD_ENABLED:true}
       timeout-millis: ${XIANGLI_AI_GUARD_TIMEOUT_MILLIS:2000}
-    # 人工确认（HITL）：演示写工具默认关闭；待确认动作 Redis TTL 默认 5 分钟
+    # 人工确认（HITL）：演示写工具默认关闭；pending 5 分钟、执行中租约 60 秒、终态标记 24 小时
     actions:
       sample-enabled: ${XIANGLI_AI_ACTIONS_SAMPLE_ENABLED:false}
-      pending-ttl-seconds: 300
+      pending-ttl-seconds: ${XIANGLI_AI_ACTIONS_PENDING_TTL_SECONDS:300}
+      claim-lease-seconds: ${XIANGLI_AI_ACTIONS_CLAIM_LEASE_SECONDS:60}
+      done-ttl-seconds: ${XIANGLI_AI_ACTIONS_DONE_TTL_SECONDS:86400}
     # 舱壁：限制同时调用模型的请求数，超出的立刻降级（不排队）
     bulkhead:
       max-concurrent: 16
@@ -207,6 +219,8 @@ xiangli:
       # 只暴露/排除哪些 MCP 工具（按原始工具名）；留空 = 全部、上限 20
       include-tools: []
       exclude-tools: []
+      # fail-closed：MCP 工具默认需要人工确认；只有确认无写副作用的原始工具名才列入可信只读名单
+      trusted-readonly-tools: []
       request-timeout-seconds: 5
       initialization-timeout-seconds: 5
     # 向量检索（语义补位）：默认关闭。DeepSeek 没有 /embeddings，必须单独配兼容服务

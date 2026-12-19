@@ -71,16 +71,16 @@ public final class GovernedToolCallback implements ToolCallback {
         try {
             action = pendingActions.create(userId, conversationId, metadata.name(), rawArgs);
         } catch (Exception e) {
-            log.warn("创建待确认动作失败：tool={}, error={}", metadata.name(), e.getMessage());
+            log.warn("创建待确认动作失败：tool={}, error={}", metadata.name(), e.getClass().getSimpleName());
             return "该操作需要用户确认，但确认服务暂不可用，未执行。";
         }
         // steps 中展示原始工具名与参数（不截断），供用户/前端核对后再确认
         if (context != null && context.get(AgentTrace.KEY) instanceof AgentTrace trace) {
             trace.addNote("待确认操作：" + metadata.name() + " 参数 " + rawArgs
-                    + "（动作ID：" + action.id() + "，5 分钟内有效）");
+                    + "（动作ID：" + action.id() + "，有效期内确认）");
         }
         return "该操作需要用户确认：工具 " + metadata.name() + "，参数 " + rawArgs
-                + "；动作 ID：" + action.id() + "，5 分钟内确认后才会执行。未经确认不会执行。";
+                + "；动作 ID：" + action.id() + "，请在有效期内确认后才会执行。未经确认不会执行。";
     }
 
     private static Long asLong(Object value) {

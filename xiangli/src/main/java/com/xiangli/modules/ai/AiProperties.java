@@ -37,11 +37,14 @@ public class AiProperties {
     /** 可选视觉模型名，必须是当前 OpenAI 兼容服务端实际支持图像输入的模型。 */
     private String visionModel = "";
 
-    /** 建连超时 */
+    /** 建连超时；由 AiHttpClientConfig 绑定到 Spring AI 的 RestClient */
     private int connectTimeoutMillis = 5000;
 
-    /** 读超时；大模型首字节可能慢，给足 30 秒 */
-    private int readTimeoutMillis = 30000;
+    /**
+     * 读超时；由 AiHttpClientConfig 绑定到 Spring AI 的 RestClient。
+     * 单次调用上界需与 agentTimeoutMillis 对齐：maxAttempts=1 时 20s + connect 5s ≤ 25s。
+     */
+    private int readTimeoutMillis = 20000;
 
     /** 店铺评价摘要的缓存时间（秒），默认 6 小时 */
     private int summaryCacheSeconds = 21600;
@@ -112,6 +115,10 @@ public class AiProperties {
         private boolean sampleEnabled = false;
         /** 待确认动作在 Redis 中的存活时间（秒），默认 5 分钟 */
         private int pendingTtlSeconds = 300;
+        /** 确认后“执行中”短租约（秒）；租约过期但未 finalize 时按状态未知处理，禁止自动重领写操作 */
+        private int claimLeaseSeconds = 60;
+        /** 终态 done 标记（executed/failed/cancelled）的独立 TTL（秒），默认 24 小时 */
+        private int doneTtlSeconds = 86400;
     }
 
     @Data

@@ -2,6 +2,7 @@ package com.xiangli.modules.ai.agent;
 
 import com.xiangli.modules.ai.AiProperties;
 import com.xiangli.modules.ai.agent.action.AiActionToolBox;
+import com.xiangli.modules.ai.agent.action.PendingAction;
 import com.xiangli.modules.ai.agent.action.PendingActionService;
 import com.xiangli.modules.ai.mcp.McpClientProperties;
 import com.xiangli.modules.ai.mcp.McpToolCallbackAdapter;
@@ -11,16 +12,25 @@ import com.xiangli.modules.shop.service.IShopService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.ToolDefinition;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -144,18 +154,70 @@ class AiToolRegistryTest {
     }
 
     @Test
-    @DisplayName("工具默认元数据：本地只读、无需确认")
+    @DisplayName("本地工具默认元数据：只读、无需确认（MCP 不再默认只读）")
     void local_tools_are_read_only_without_confirmation() {
-        when(mcpToolProvider.toolCallbacks()).thenReturn(List.of(fake("shopPitch")));
+        when(mcpToolProvider.toolCallbacks()).thenReturn(List.of(fake("shopPitch"), fake("weather")));
 
         List<ToolCallback> callbacks = registry.toolCallbacks();
         for (ToolCallback callback : callbacks) {
+            if (!List.of("searchShop", "shopDetail", "hotBlogs").contains(callback.getToolDefinition().name())) {
+                continue;
+            }
             assertTrue(callback instanceof GovernedToolCallback);
             ToolMetadata metadata = ((GovernedToolCallback) callback).metadata();
-            assertTrue(metadata.readOnly(), "默认都应按只读处理");
-            assertTrue(!metadata.requiresConfirmation(), "确认逻辑尚未实现，不能悄悄要求确认");
+            assertTrue(metadata.readOnly(), "本地工具应按只读处理");
+            assertFalse(metadata.requiresConfirmation(), "本地只读工具不需要确认");
             assertEquals(callback.getToolDefinition().name(), metadata.name());
         }
+    }
+
+    @Test
+    @DisplayName("MCP 默认 fail-closed：requiresConfirmation=true，调用只创建 pending 不执行")
+    void mcp_defaults_to_confirmation_and_never_executes_delegate() {
+        when(mcpToolProvider.toolCallbacks()).thenReturn(List.of(fake("shopPitch")));
+        when(pendingActionService.create(anyLong(), any(), eq("shopPitch"), anyString()))
+                .thenReturn(new PendingAction("mcp-act-1", 1L, "conv-1", "shopPitch", "{}", 1L, 2L));
+
+        ToolCallback callback = callback("shopPitch");
+        ToolMetadata metadata = ((GovernedToolCallback) callback).metadata();
+        assertFalse(metadata.readOnly(), "MCP 工具默认必须按非只读处理");
+        assertTrue(metadata.requiresConfirmation(), "MCP 工具默认必须需要人工确认");
+
+        String result = callback.call("{\"x\":1}", new ToolContext(Map.of(
+                AiActionToolBox.USER_ID_KEY, 1L, AiActionToolBox.CONVERSATION_ID_KEY, "conv-1")));
+
+        assertTrue(result.contains("需要用户确认"));
+        assertTrue(result.contains("mcp-act-1"));
+        assertFalse(result.contains("shopPitch 的观察结果"), "未确认的 MCP 工具绝不能执行 delegate");
+        verify(pendingActionService).create(1L, "conv-1", "shopPitch", "{\"x\":1}");
+    }
+
+    @Test
+    @DisplayName("MCP 原始工具名命中 trusted-readonly 名单：只读放行、直接执行")
+    void trusted_readonly_mcp_tool_executes_directly() {
+        when(mcpToolProvider.toolCallbacks()).thenReturn(List.of(fake("shopPitch")));
+        mcpProperties.setTrustedReadonlyTools(List.of("shopPitch"));
+
+        ToolCallback callback = callback("shopPitch");
+        ToolMetadata metadata = ((GovernedToolCallback) callback).metadata();
+        assertTrue(metadata.readOnly());
+        assertFalse(metadata.requiresConfirmation());
+
+        String result = callback.call("{}", new ToolContext(Map.of(AiActionToolBox.USER_ID_KEY, 1L)));
+        assertEquals("shopPitch 的观察结果", result);
+        verify(pendingActionService, never()).create(anyLong(), any(), anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("trusted-readonly 按原始名匹配：MCP 重命名为 mcp_ 后仍命中")
+    void trusted_readonly_matches_original_name_before_rename() {
+        when(mcpToolProvider.toolCallbacks()).thenReturn(List.of(fake("searchShop")));
+        mcpProperties.setTrustedReadonlyTools(List.of("searchShop"));
+
+        ToolCallback callback = callback("mcp_searchShop");
+        ToolMetadata metadata = ((GovernedToolCallback) callback).metadata();
+        assertTrue(metadata.readOnly());
+        assertFalse(metadata.requiresConfirmation());
     }
 
     @Test
@@ -176,6 +238,12 @@ class AiToolRegistryTest {
         ToolMetadata metadata = ((GovernedToolCallback) favorite).metadata();
         assertTrue(metadata.requiresConfirmation());
         assertTrue(!metadata.readOnly());
+    }
+
+    private ToolCallback callback(String name) {
+        return registry.toolCallbacks().stream()
+                .filter(callback -> name.equals(callback.getToolDefinition().name()))
+                .findFirst().orElseThrow();
     }
 
     private List<String> names() {

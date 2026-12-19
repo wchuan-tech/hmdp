@@ -91,28 +91,46 @@ Micrometer 指标：`xiangli.ai.tokens{type=prompt|completion|prompt_cache_hit|p
 | 402 余额不足 | `HTTP_402` | 配置错误，不重试 | 降级并为重启/充值提示人工处理 |
 | 413 文件过大 | `HTTP_413` | 请求错误，不重试 | 降级 |
 | 422 参数错误 | `HTTP_422` | 请求错误，不重试 | 降级 |
-| 408 请求超时 | `HTTP_408` | 可重试 | 可降级/可重试 |
-| 429 限速/并发 | `HTTP_429` | 可重试/可降级 | 可降级（现有舱壁与调用方处理；不新加自动重试环） |
-| 500/503/504 服务器 | `HTTP_5XX` | 可重试/可降级 | 可重试/降级 |
+| 408 请求超时 | `HTTP_408` | 可重试 | 上层可降级/可重试；当前无自动重试 |
+| 429 限速/并发 | `HTTP_429` | 可重试/可降级 | 上层可降级/可重试；当前无自动重试 |
+| 500/503/504 服务器 | `HTTP_5XX` | 可重试/可降级 | 上层可降级/可重试；当前无自动重试 |
 | 其他 | `HTTP_ERROR` | 未知 | 降级，记录日志 |
 
-说明：当前项目不新增自动重试循环（Spring AI/HTTP 层既有重试策略保持原样），分类用于上层降级、日志和后续重试策略；429 的账号并发上限（flash 2500 / v4-pro 500）远高于本项目舱壁 16。
+说明：分类用于上层降级、日志和后续重试策略；**当前不自动重试**，见 4.1。429 的账号并发上限（flash 2500 / v4-pro 500）远高于本项目舱壁 16。
+
+### 4.1 失败重试预算
+
+- Spring AI 1.1.8 默认：`spring.ai.retry.max-attempts=10`、`backoff.initial-interval=2000ms`、`backoff.multiplier=5`、`backoff.max-interval` 无上限、`on-client-errors=false`。该 `RetryTemplate` 被 OpenAI ChatModel 使用，**覆盖 chat / structured / 工具循环的每一次底层模型调用**；若保持默认，一个 503 可能被隐藏重试 10 次，远超 25s Agent 预算并占住 Tomcat 线程与 16 个舱壁许可。
+- 现配置（2026-12-18）：`spring.ai.retry.max-attempts=1`，防御性 `backoff.initial-interval=500ms`、`multiplier=2`、`max-interval=2s`。`max-attempts=1` 表示失败不重试，直接走既有降级；退避值仅在日后误调大 `max-attempts` 时兜底。
+- 单次调用上界：`xiangli.ai.read-timeout-millis` 与 `connect-timeout-millis` 由 `AiHttpClientConfig` 的 `RestClientCustomizer` 真正绑定到 Spring AI 使用的 RestClient（此前只配置未生效）。默认 `read-timeout=20s`、`connect=5s`；公式 `maxAttempts × (readTimeout + backoff) = 1 × (20s + 0) = 20s`，加建连 ≤5s，墙钟最坏约 **25s**，落在 `agentTimeoutMillis=25s` 内。
+- 长回答基线实测（2026-12-18，`deepseek-chat`，8082）：约 609 字回答耗时 **3.1s**、`promptTokens=1021 / completionTokens=414`；20s 读超时留足余量。若未来真实长回答 >15s，需重新评估 20s 是否合适，不能盲目压缩。
+- 代价（有意取舍）：单次 408/429/5xx 不再自动重试，直接降级；没有隐藏重试换来的稳定性，但避免了重试放大和线程/舱壁长期占用。`max-attempts=1` 时退避配置不会被使用，仅作防御。
+- 验证：`AiRetryConfigTest` 加载实际 `application.yaml`，断言 `SpringAiRetryProperties` 的 maxAttempts/backoff，并执行 `RetryTemplate` 断言失败调用只尝试一次；同时验证 timeouts customizer 写入 20s/5s。
 
 ## 5. 人工确认（HITL）接入规则
 
 - 配置：`xiangli.ai.actions.sample-enabled` 默认 **false**；开启后才会注册演示写工具 `favoriteShop`（`requiresConfirmation=true`，只写 Redis 演示集合 `xiangli:ai:demo:favorites:{userId}`，不改业务库）。
-- 机制：`GovernedToolCallback` 遇到 `requiresConfirmation=true` **不执行**工具，只创建 `PendingAction`（Redis `xiangli:ai:action:{id}`，TTL 5 分钟，`args` 原样保存），返回需要确认的信息（工具名 + 原样参数 + 动作 ID），并在 `steps` 记录。
+- 机制：`GovernedToolCallback` 遇到 `requiresConfirmation=true` **不执行**工具，只创建 `PendingAction`（`args` 原样保存），返回需要确认的信息（工具名 + 原样参数 + 动作 ID），并在 `steps` 记录。
+- Redis 状态机与 TTL：
+  - `pending`：`xiangli:ai:action:{id}`，TTL `pending-ttl-seconds`（默认 300s）；
+  - `claimed`（执行中）：claim 用的 Lua 原子校验 pending 原值 → 删除 pending → 写 `xiangli:ai:action:claim:{id}`（TTL `claim-lease-seconds`，默认 60s）与 `xiangli:ai:action:started:{id}`（TTL `done-ttl-seconds`，默认 86400s，用于租约过期后仍能识别“状态未知”）；
+  - `executed` / `failed`：执行成功/抛异常后写 `xiangli:ai:action:done:{id}`（独立 TTL `done-ttl-seconds`，默认 86400s），并删除 claim/started；**失败只写 failed + 简短原因，不写“已处理”、不自动重试**，agent 只能重新发起新的 pending 动作；
+  - `cancelled`：仅 pending 阶段允许取消，Lua 原子删除 pending、写 done=cancelled；处理中/已终态不允许取消。
 - 接口（`/ai/**` 在白名单内，接口内手动校验登录）：
-  - `GET /ai/actions/{id}`：仅发起人可读，返回原样 `toolName/args/expiresAt` 供确认弹窗展示；
-  - `POST /ai/actions/{id}/confirm`：只允许发起人；Lua 原子领取（compare-delete + done marker）保证 confirm 最多成功一次；领取后由 `AiToolRegistry.executeConfirmed` 直接执行原始回调；执行/失败写审计日志 `AI_ACTION_AUDIT`（userId、tool、args 摘要、结果）；
-  - `POST /ai/actions/{id}/cancel`：只取消，不执行；不能再次确认。
-- 他人、过期、已处理、已取消、不存在分别返回明确失败且不改变现有状态；过期动作不改状态，交由 TTL 清理。
-- 安全：agent 没有确认工具，无法自动确认；工具拦截在 `GovernedToolCallback`，确认后绕过拦截只发生在 Controller 的原子领取路径；禁止在没有确认机制的情况下新增写业务工具。
+  - `GET /ai/actions/{id}`：仅发起人可读；pending 时返回原样 `toolName/args/createdAt/expiresAt` + `status=pending`；处理中/已处理/已失败/已取消/过期/状态未知分别返回明确失败文案（不改变状态）；
+  - `POST /ai/actions/{id}/confirm`：只允许发起人；claim 的 Lua 保证只进入执行一次；执行成功 → `markExecuted` 写 executed；执行异常 → `markFailed` 写 failed，返回“操作执行失败，请重新发起新动作”，不自动重试；成功后 finalize 写回失败会明确提示“操作已执行，但状态记录失败，请勿重复操作”；
+  - `POST /ai/actions/{id}/cancel`：只取消 pending，不执行；不能再次确认。
+- 成功/失败/取消写审计日志 `AI_ACTION_AUDIT`（userId、actionId、tool、args 摘要、结果），失败路径也写；不打印完整参数/Key。
+- 租约过期：claim 键过期但 started 仍在时，再次 confirm 返回“该操作执行状态未知，禁止自动重试；请重新发起新动作”，**不自动重领写操作**；pending 5 分钟过期后，只要 done 仍在（24h），仍提示已处理/已失败/已取消而非“不存在”。
+- Redis 异常：`view/claim/cancel/finalize` 统一捕获 `DataAccessException`，返回 `ActionResult` 失败“系统繁忙，请稍后重试”并 `log.warn`（只记 actionId/tool/userId/异常类）；`/ai/actions/*` 三接口 controller 再兜底；`create` 失败由 `GovernedToolCallback` 返回“确认服务暂不可用，未执行”，不创建动作、不执行工具。
+- 安全：agent 没有确认工具，无法自动确认；工具拦截在 `GovernedToolCallback`，确认后绕过拦截只发生在 Controller 的原子领取路径；禁止在没有确认机制的情况下新增写业务工具。MCP 启用后默认 `requiresConfirmation=true`，仅 `xiangli.ai.mcp.trusted-readonly-tools` 命中的原始工具名按只读放行（默认空名单 = 全部确认）。
 
 ## 6. 已知限制 / 未测
 
 - **思考模式 + 工具**：Spring AI 1.1.8 不回传 `reasoning_content`，本项目选择 `deepseek-reasoner` 工具链路降级 / 当前模型工具调用关闭思考；完整思考+工具支持需要自定义协议层（未做）。
 - **缓存命中**：依赖 DeepSeek 服务端前缀持久化，best-effort；本项目只记录 API 返回的命中/未命中 token，不保证命中率；未做按用户 `user_id` 的 KVCache 隔离（当前未传 `user_id`）。
+- **HITL 残留边界**：租约过期但执行方未 finalize 时只返回“状态未知”，不会自动重领或自动写 failed（需要人工重新发起）；failed 后不会自动重试，只能重新发起新动作；done TTL 默认 24h，超过后再次 confirm 会退化为“不存在或已过期”；Redis 故障时 `/ai/actions/*` 返回“系统繁忙，请稍后重试”，不会假装成功。
+- **MCP 信任边界**：MCP 默认关闭；启用后未列入 `trusted-readonly-tools` 的工具默认需要确认。`trusted-readonly-tools` 是显式信任名单，命中原始工具名即按只读直接执行，启用前必须逐个核对工具是否真的无写副作用；include/exclude 仍按原始工具名匹配，重命名规则不变。
 - **多轮工具调用成本字段（已修复；残留边界如下）**：Spring AI 1.1.8 内置循环用 `UsageCalculator.getCumulativeUsage` 累加 usage 时会丢 native usage（修复前多工具手测主调用累计 promptTokens=4634、completion=207，而 cache 字段只合并到护栏那次调用的 0/866）。现已改为 `AiClient` 自己驱动工具循环并逐轮聚合 native usage，单测覆盖多轮缓存/推理累加、工具轨迹/上限/returnDirect 与护栏合并。残留边界：① 任一轮响应缺 `cached_tokens` 或 `reasoning_tokens` 时，对应聚合字段保持 null；② 顶层 `prompt_cache_hit_tokens`/`prompt_cache_miss_tokens` 仍不保留，未命中由 `prompt_tokens - cached_tokens` 推导；③ `returnDirect` 与 `TOOL_LIMIT`/`TOOL_TIMEOUT` 兜底路径的 metadata 由单测覆盖，真实模型是否触发取决于工具配置与模型行为。
 - **多轮工具调用成本字段修复验证（2026-12-18 真实手测）**：同一多工具问题（3 次工具调用 + 护栏，`deepseek-chat`）分别请求旧实例 8082 与新代码临时实例 8083：旧实例 `promptTokens=4905 / promptCacheHitTokens=0 / promptCacheMissTokens=1065`（缓存字段仅有护栏那次），新实例 `promptTokens=4913 / promptCacheHitTokens=2304 / promptCacheMissTokens=2609`（命中+未命中=promptTokens，且与 `xiangli.ai.tokens` 指标一致）。该次默认非思考模型未返回 `reasoning_tokens`，新实例 `reasoningTokens` 保持 null；`reasoning` 聚合逻辑由单测覆盖。
 - **推理 token**：`completion_tokens_details.reasoning_tokens` 在非思考/旧响应中可能缺失，缺失时字段为 null，文档标记“未测”。
